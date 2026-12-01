@@ -15,6 +15,8 @@ struct DiscoverView: View {
     @State private var showManual = false
     @State private var toast: String?
     @State private var followed = 0
+    /// Looking up a pasted or typed link, which can take a while for a slow feed host.
+    @State private var adding = false
     /// The result being fetched so its page can open, for its spinner.
     @State private var opening: String?
     @FocusState private var focused: Bool
@@ -319,8 +321,9 @@ struct DiscoverView: View {
                 }
                 Spacer(minLength: 4)
                 if clipboard != .none {
-                    PoddleButton(title: "Paste", kind: .primary) { Task { await pasteFromClipboard() } }
+                    PoddleButton(title: adding ? "Adding…" : "Paste", kind: .primary) { Task { await pasteFromClipboard() } }
                         .fixedSize()
+                        .disabled(adding)
                         .accessibilityIdentifier("discover.paste")
                 } else {
                     PoddleButton(title: showManual ? "Close" : "Type", kind: .quiet) { withAnimation(.snappy) { showManual.toggle() } }
@@ -340,8 +343,10 @@ struct DiscoverView: View {
                         .padding(.horizontal, 12).frame(height: 40)
                         .well(Capsule())
                         .onSubmit { Task { await add(manualURL) } }
+                        .disabled(adding)
                         .accessibilityIdentifier("discover.urlField")
-                    PoddleButton(title: "Add", kind: .primary) { Task { await add(manualURL) } }.fixedSize()
+                    PoddleButton(title: adding ? "Adding…" : "Add", kind: .primary) { Task { await add(manualURL) } }.fixedSize()
+                        .disabled(adding)
                         .accessibilityIdentifier("discover.add")
                 }
             }
@@ -389,7 +394,9 @@ struct DiscoverView: View {
 
     private func add(_ url: String) async {
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, !adding else { return }
+        adding = true
+        defer { adding = false }
         // Token-in-URL feeds are private: never sent to directory lookups or shown on share cards.
         let isPrivate = trimmed.contains("token=") || trimmed.contains("@") || trimmed.contains("/private")
         let found: SearchResult?

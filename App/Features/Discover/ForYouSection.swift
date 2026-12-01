@@ -169,16 +169,26 @@ struct ExaKeyRow: View {
     @State private var forYou: ForYou?
     @State private var adding = false
     @State private var loadFailed = false
+    @State private var removing = false
+    @State private var removeFailed = false
 
     var body: some View {
         Cell(title: "Exa key", subtitle: subtitle, icon: "sparkles", iconTint: Palette.mustard) {
             if forYou?.hasKey == true {
-                Button("Remove") {
+                Button(removing ? "Removing…" : "Remove") {
+                    removing = true
+                    removeFailed = false
                     Task {
-                        try? await store.removeExaKey()
+                        defer { removing = false }
+                        do {
+                            try await store.removeExaKey()
+                        } catch {
+                            removeFailed = true
+                        }
                         await load()
                     }
                 }
+                .disabled(removing)
                 .font(.text(15, .bold)).foregroundStyle(Palette.tomato).buttonStyle(.plain)
                 .accessibilityIdentifier("settings.exaKey.remove")
             } else {
@@ -194,6 +204,7 @@ struct ExaKeyRow: View {
     }
 
     private var subtitle: String {
+        if removeFailed && forYou?.hasKey == true { return "Couldn't remove the key. Try again." }
         if forYou == nil && loadFailed { return "Couldn't check your key. Open Profile again to retry." }
         if let ending = forYou?.keyEnding { return "Ending \(ending), used for your suggestions in Discover" }
         return "Your own key pays for suggestions in Discover"
