@@ -488,6 +488,8 @@ public actor LiveStore: PoddleDataSource {
             if Task.isCancelled { syncAgain = true; return }
             try? await Task.sleep(for: .milliseconds(50))
         }
+        // Cancelled with nothing running: its queries would fail in this task, so it runs on its own.
+        if Task.isCancelled { Task { await self.catchUp() }; return }
         await catchUp()
     }
 

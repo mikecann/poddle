@@ -235,12 +235,12 @@ export const ingestEpisodes = internalMutation({
     const now = Date.now();
     // An item dated in the future (a typo'd year) must not become the show's newest date, or
     // every real new episode until then looks like back catalogue, for everyone following it.
-    // Dates count as no later than now (one stored before this was fixed heals here).
-    const notAfterNow = (at: number | undefined) => (at === undefined ? undefined : Math.min(at, now));
-    const previousLatestAt = notAfterNow(a.previousLatestAt);
+    // The previous newest counts as no later than now, and a stored one no more than a day
+    // ahead (one stored before this was fixed heals here).
+    const previousLatestAt = a.previousLatestAt === undefined ? undefined : Math.min(a.previousLatestAt, now);
     const subscribers = a.mode === "import" ? [] : await subscribersOf(ctx, a.podcastId);
     let created = 0;
-    let latest = notAfterNow(podcast.latestEpisodeAt);
+    let latest = podcast.latestEpisodeAt === undefined ? undefined : Math.min(podcast.latestEpisodeAt, now + FUTURE_SLACK);
     const qualifying: Doc<"episodes">[] = [];
     // On a first fetch the newest episode gets the rule: the first one not dated in the future.
     const newestReal = Math.max(
@@ -250,9 +250,9 @@ export const ingestEpisodes = internalMutation({
 
     for (const [i, incoming] of a.episodes.entries()) {
       const { episode, created: isNew } = await upsertEpisode(ctx, a.podcastId, incoming, now);
-      // Capped at when it was first seen, which doesn't move, so a future-dated item
-      // doesn't rewrite the show's date on every ingest.
-      const dated = datedAt(episode);
+      // A typo'd year counts from when it was first seen, which doesn't move, so it doesn't
+      // rewrite the show's date on every ingest.
+      const dated = datedAt(episode, now);
       if (dated !== undefined && (latest === undefined || dated > latest)) latest = dated;
       if (!isNew) continue;
       created++;

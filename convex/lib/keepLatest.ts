@@ -39,11 +39,12 @@ export async function trimToKeepLatest(
     .withIndex("by_user_orderKey", (q) => q.eq("userId", ctx.userId))
     .first();
 
+  const now = Date.now();
   const queued = [];
   for (const item of items) {
     const episode = await ctx.db.get(item.episodeId);
     // Capped, so an item dated in the future (a typo'd year) doesn't stay "newest" and push out real ones.
-    queued.push({ item, publishedAt: episode ? (datedAt(episode) ?? episode.firstSeenAt) : item.addedAt });
+    queued.push({ item, publishedAt: episode ? (datedAt(episode, now) ?? episode.firstSeenAt) : item.addedAt });
   }
   queued.sort((a, b) => b.publishedAt - a.publishedAt);
 

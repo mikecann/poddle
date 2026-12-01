@@ -36,8 +36,7 @@ export async function seedShow(t: T, n: number, opts: { title?: string; duration
           duration: opts.duration ?? 3600,
           transcripts: [],
           isGhost: false,
-          // Seen by the poller when it came out, as in real data (an episode never predates its first sighting).
-          firstSeenAt: BASE + i * 86_400_000,
+          firstSeenAt: BASE,
           updatedAt: BASE,
         }),
       );
