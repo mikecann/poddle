@@ -15,6 +15,8 @@ struct DiscoverView: View {
     @State private var showManual = false
     @State private var toast: String?
     @State private var followed = 0
+    /// Bumped by every search; only the latest may set the results, the error or the spinner.
+    @State private var searchRun = 0
     /// Looking up a pasted or typed link, which can take a while for a slow feed host.
     @State private var adding = false
     /// The result being fetched so its page can open, for its spinner.
@@ -112,19 +114,24 @@ struct DiscoverView: View {
     }
 
     private func runSearch() async {
+        // "Try again" runs outside the query's task, so nothing cancels it when the query changes,
+        // and a cancelled search still finishes: only the latest search gets a say.
+        searchRun += 1
+        let run = searchRun
+        let current = { run == searchRun }
         let term = query.trimmingCharacters(in: .whitespaces)
         searchError = nil
-        guard !term.isEmpty else { response = nil; return }
+        guard !term.isEmpty else { response = nil; searching = false; return }
         try? await Task.sleep(for: .milliseconds(400)) // debounce, Apple allows ~20 calls a minute
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, current() else { return }
         searching = true
-        defer { searching = false }
+        defer { if current() { searching = false } }
         do {
             let r = try await store.search(term)
-            guard !Task.isCancelled else { return }
+            guard current() else { return }
             withAnimation(.snappy) { response = r }
         } catch {
-            if !Task.isCancelled { searchError = "Please try again, or paste a show's feed URL above." }
+            if current() { searchError = "Please try again, or paste a show's feed URL above." }
         }
     }
 
