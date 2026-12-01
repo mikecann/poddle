@@ -1,5 +1,6 @@
 import type { Id } from "../_generated/dataModel";
 import type { UserMutationCtx as MutationCtx } from "./auth";
+import { datedAt } from "./ingest";
 import { removeFromQueue } from "./queue";
 import { resolveGlobalSettings, type KeepLatest } from "./settings";
 import { globalSettingsDoc, overridesOf, podcastSettingsDoc, resolvedSettingsFor } from "./settingsDb";
@@ -41,7 +42,8 @@ export async function trimToKeepLatest(
   const queued = [];
   for (const item of items) {
     const episode = await ctx.db.get(item.episodeId);
-    queued.push({ item, publishedAt: episode?.pubDate ?? episode?.firstSeenAt ?? item.addedAt });
+    // Capped, so an item dated in the future (a typo'd year) doesn't stay "newest" and push out real ones.
+    queued.push({ item, publishedAt: episode ? (datedAt(episode) ?? episode.firstSeenAt) : item.addedAt });
   }
   queued.sort((a, b) => b.publishedAt - a.publishedAt);
 

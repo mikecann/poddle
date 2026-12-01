@@ -33,7 +33,8 @@ final class EnginePlayer: PoddlePlayer {
     @ObservationIgnored private let downloads: DownloadManager?
     @ObservationIgnored private let sessions: SessionForwarder?
     /// Where a load in progress will start, so the UI doesn't jump to 0 while chapters load.
-    @ObservationIgnored private var pendingPosition: Double = 0
+    /// Observed, so a seek while it loads moves the scrubber straight away.
+    private var pendingPosition: Double = 0
     @ObservationIgnored private var playWhenLoaded = false
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var smartSavedBefore: Double = 0
@@ -94,7 +95,12 @@ final class EnginePlayer: PoddlePlayer {
         smartSavedBefore = smartSaved
         let resolved = store.resolved(item.podcast.id)
         let saved = item.state.played ? 0 : item.state.position
-        let start = position ?? (saved > 1 ? saved : resolved.skipIntro.value)
+        // Saved at the very end, or inside the outro it skips, it would finish the moment it
+        // started. Episodes finished before 1 Dec 2026 kept their end position, so Mark unplayed
+        // then Play ended at once: those start from the top.
+        let length = item.episode.duration ?? 0
+        let atEnd = length > 0 && saved >= length - max(1, resolved.skipOutro.value)
+        let start = position ?? (saved > 1 && !atEnd ? saved : resolved.skipIntro.value)
         pendingPosition = start
         chapters = store.cachedChapters(episodeId)
         apply(resolved)
@@ -184,15 +190,26 @@ final class EnginePlayer: PoddlePlayer {
         pause()
         engine.unload()
         loadGeneration += 1  // a load still fetching chapters and artwork mustn't start afterwards
+        setSleepTimer(.off)  // signing out: the next person doesn't inherit a timer
         currentEpisodeId = nil
         pendingPosition = 0
         chapters = []
     }
 
     func seek(to seconds: Double) {
-        let target = min(max(0, seconds), duration > 0 ? duration : seconds)
-        if engine.item == nil { pendingPosition = target } else { engine.seek(to: target) }
-        savePosition()
+        let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
+        guard engine.item == nil else {
+            engine.seek(to: target)
+            savePosition()
+            return
+        }
+        // Still loading: it starts here, and it's saved now in case it never finishes loading
+        // (savePosition() reads the engine, which has nothing yet).
+        pendingPosition = target
+        if let id = currentEpisodeId {
+            lastSaveAt = Date()
+            store.savePosition(id, target)
+        }
     }
 
     func nextChapter() {

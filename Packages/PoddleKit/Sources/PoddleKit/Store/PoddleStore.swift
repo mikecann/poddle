@@ -505,9 +505,9 @@ public final class PoddleStore {
         if let cached = chapterCache[episodeId] { return cached }
         guard let ep = episode(episodeId) else { return [] }
         let chapters = await dataSource.chapters(for: ep)
-        // Now Playing gives the fetch 2 s and then cancels it: that's not "no chapters", so
-        // try again next time rather than keep an empty list all session.
-        if !Task.isCancelled { chapterCache[episodeId] = chapters }
+        // Only a real list is kept. Empty can mean the fetch failed (offline) or was cut off by
+        // Now Playing's 2 s wait, so it's asked for again next time rather than kept all session.
+        if !chapters.isEmpty { chapterCache[episodeId] = chapters }
         return chapters
     }
 

@@ -429,6 +429,42 @@ private actor Titles {
         #expect(passes == 2 * LiveStore.syncTables.count)
         await inFlight.value
     }
+
+    /// The outbox confirms something while a catch-up is running and asks for another. That ask
+    /// used to be dropped, so a rejected edit stayed on screen until the 5-minute loop.
+    @Test func aCatchUpAskedForMidPassRunsAgain() async throws {
+        let fake = FakeTransport()
+        fake.queryDelay = .milliseconds(20)
+        let disk = tempDisk()
+        defer { disk.erase() }
+        let store = makeStore(fake, disk)
+        let passes = { fake.queries.filter { $0.name == "sync:changes" }.count }
+        let inFlight = Task { await store.catchUp() }
+        while passes() == 0 { await Task.yield() }
+        await store.catchUp()
+        await inFlight.value
+        for _ in 0..<300 where passes() < 2 * LiveStore.syncTables.count { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(passes() == 2 * LiveStore.syncTables.count, "the catch-up asked for mid-pass never ran")
+    }
+
+    /// The same, when the running pass belonged to a pull to refresh that was then cancelled
+    /// (you left the page): the pass asked for meanwhile still runs, in a task of its own.
+    @Test func aCatchUpAskedForMidPassRunsEvenIfThatCallerIsCancelled() async throws {
+        let fake = FakeTransport()
+        fake.queryDelay = .milliseconds(20)
+        let disk = tempDisk()
+        defer { disk.erase() }
+        let store = makeStore(fake, disk)
+        let passes = { fake.queries.filter { $0.name == "sync:changes" }.count }
+        let inFlight = Task { await store.catchUp() }
+        while passes() == 0 { await Task.yield() }
+        await store.catchUp()
+        inFlight.cancel()
+        await inFlight.value
+        // The cancelled pass stopped at its first table; the one asked for reads them all.
+        for _ in 0..<300 where passes() < 1 + LiveStore.syncTables.count { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(passes() == 1 + LiveStore.syncTables.count, "the follow-up pass ran in the cancelled caller's task")
+    }
 }
 
 

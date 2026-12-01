@@ -128,10 +128,10 @@ struct DiscoverView: View {
         defer { if current() { searching = false } }
         do {
             let r = try await store.search(term)
-            guard current() else { return }
+            guard !Task.isCancelled, current() else { return }
             withAnimation(.snappy) { response = r }
         } catch {
-            if current() { searchError = "Please try again, or paste a show's feed URL above." }
+            if !Task.isCancelled, current() { searchError = "Please try again, or paste a show's feed URL above." }
         }
     }
 

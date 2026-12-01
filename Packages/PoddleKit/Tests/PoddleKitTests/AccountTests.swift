@@ -13,6 +13,14 @@ final class FakeAuthServer: ConvexHTTPCalling, @unchecked Sendable {
     var revoked = false
     var offline = false
     var refuseDelete = false
+    /// Which tokens the next sign-in hands out, so a second person's session differs from the first's.
+    var signInTokens = 0
+    private var _holdNext = false
+    private var _held: CheckedContinuation<Void, Never>?
+    /// The next refresh waits for `releaseRefresh()` instead of answering after 20 ms.
+    var holdNextRefresh: Bool { get { lock.withLock { _holdNext } } set { lock.withLock { _holdNext = newValue } } }
+    var refreshHeld: Bool { lock.withLock { _held != nil } }
+    func releaseRefresh() { lock.withLock { () -> CheckedContinuation<Void, Never>? in defer { _held = nil }; return _held }?.resume() }
     private var _deleteToken: String?
     private var _appleArgs: [String: JSONValue]?
     var appleArgs: [String: JSONValue]? { lock.withLock { _appleArgs } }
@@ -29,11 +37,15 @@ final class FakeAuthServer: ConvexHTTPCalling, @unchecked Sendable {
         switch path {
         case "auth:signInForTesting":
             if args["email"] == "stranger@example.com" { throw AccountError.inviteOnly("Poddle is invite-only for now.") }
-            return ["status": "complete", "tokens": tokens(0)]
+            return ["status": "complete", "tokens": tokens(signInTokens)]
         case "users:me":
             return ["userId": "user-1", "name": "Mike", "email": "mike.cann@gmail.com", "picture": nil]
         case "auth:refreshSession":
-            try await Task.sleep(for: .milliseconds(20))
+            if lock.withLock({ () -> Bool in defer { _holdNext = false }; return _holdNext }) {
+                await withCheckedContinuation { c in lock.withLock { _held = c } }
+            } else {
+                try await Task.sleep(for: .milliseconds(20))
+            }
             if revoked { return ["kind": "noSession"] }
             let n = lock.withLock { _refreshes += 1; return _refreshes }
             return ["kind": "rotated", "tokens": tokens(n)]
@@ -149,12 +161,36 @@ private let config = LiveConfig(deploymentURL: URL(string: "https://striped-turt
         let store = MemorySessionStore()
         let account = Account(config: config, store: store, http: server)
         try await account.signInForTesting(email: nil)
+        server.holdNextRefresh = true
         let refresh = Task { await account.accessToken(forceRefresh: true) }
-        while !server.calls.contains("auth:refreshSession") { await Task.yield() }
+        while !server.refreshHeld { await Task.yield() }
         await account.signOut()
-        _ = await refresh.value
+        server.releaseRefresh()
+        #expect(await refresh.value == nil)
         #expect(!account.isSignedIn, "a refresh that landed after signing out signed the person back in")
         #expect(store.load() == nil)
+    }
+
+    /// Signed out and someone else signed in while the old session's refresh was still on its way:
+    /// the new session used to wait on that refresh and get its own stale token back, and the old
+    /// caller was handed the new person's token.
+    @Test func aRefreshFromBeforeSigningOutIsntSharedWithTheNextSession() async throws {
+        let server = FakeAuthServer()
+        let account = Account(config: config, store: MemorySessionStore(), http: server)
+        try await account.signInForTesting(email: nil)
+        server.holdNextRefresh = true
+        let old = Task { await account.accessToken(forceRefresh: true) }
+        while !server.refreshHeld { await Task.yield() }
+        await account.signOut()
+        server.signInTokens = 100
+        try await account.signInForTesting(email: nil)
+        // Without the fix the new session waits on the held refresh: let it go after a second.
+        let safety = Task { try? await Task.sleep(for: .seconds(1)); server.releaseRefresh() }
+        #expect(await account.accessToken(forceRefresh: true) == "access-1", "the new session got the old refresh's answer")
+        server.releaseRefresh()
+        #expect(await old.value == nil, "the old session's caller was handed the next person's token")
+        #expect(account.isSignedIn)
+        safety.cancel()
     }
 
     @Test func signOutClearsLocallyAndTellsTheServer() async throws {

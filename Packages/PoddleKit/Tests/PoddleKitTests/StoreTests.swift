@@ -275,3 +275,35 @@ import Testing
         #expect(store.stats == nil)
     }
 }
+
+/// Answers chapters with nothing until it's "online", like a fetch that failed or was cut off.
+private actor ChaptersSource: PoddleDataSource {
+    var online = false
+    func goOnline() { online = true }
+    func recordSessions(_ sessions: [SessionInput]) async throws {}
+    func registerDevice(apnsToken: String, environment: APNsEnvironment) async throws {}
+    func snapshots() async -> AsyncStream<LibrarySnapshot> { AsyncStream { $0.finish() } }
+    func send(_ mutation: Mutation) async throws {}
+    func stats(year: Int) async throws -> StatsSummary { throw URLError(.unsupportedURL) }
+    func availableYears() async throws -> [Int] { [] }
+    func yearInReview(year: Int) async throws -> YearInReview { throw URLError(.unsupportedURL) }
+    func search(_ term: String) async throws -> SearchResponse { throw URLError(.unsupportedURL) }
+    func resolve(url: String) async throws -> SearchResult? { nil }
+    func importOvercast(fileName: String, data: Data, assumedSpeed: Double) async -> AsyncThrowingStream<ImportProgress, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+    func chapters(for episode: Episode) async -> [Chapter] { online ? [Chapter(start: 0, title: "Intro")] : [] }
+}
+
+@MainActor
+@Suite struct ChapterCacheTests {
+    /// Chapters asked for offline (or cut off by Now Playing's 2 s wait) come back empty. That
+    /// was kept as "no chapters" for the rest of the session.
+    @Test func anEmptyFetchIsAskedForAgain() async {
+        let source = ChaptersSource()
+        let store = PoddleStore(dataSource: source, seed: MockData.snapshot(now: Date()), sync: false)
+        #expect(await store.chapters(for: MockData.playingEpisodeId).isEmpty)
+        await source.goOnline()
+        #expect(await store.chapters(for: MockData.playingEpisodeId).count == 1, "an empty fetch was cached for the session")
+    }
+}

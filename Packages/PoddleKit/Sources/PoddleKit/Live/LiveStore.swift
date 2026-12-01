@@ -429,17 +429,18 @@ public actor LiveStore: PoddleDataSource {
     /// Pages through every synced table changed since the last catch-up and upserts it.
     public func catchUp() async {
         guard userId != nil else { return }
-        // Asked for mid-pass (an outbox drain just confirmed something, a pull to refresh): go
-        // again once this pass is done, or what changed meanwhile waits for the 5-minute loop.
+        // Asked for mid-pass (an outbox drain just confirmed something): go again once this pass
+        // is done, or what changed meanwhile waits for the 5-minute loop.
         guard !syncing else { syncAgain = true; return }
         syncing = true
+        syncAgain = false
         let gen = generation
+        await catchUpPass(gen)
         // A pass from before an account switch mustn't clear the next person's flag.
-        defer { if gen == generation { syncing = false } }
-        repeat {
-            syncAgain = false
-            await catchUpPass(gen)
-        } while syncAgain && gen == generation
+        guard gen == generation else { return }
+        syncing = false
+        // In a task of its own: this caller's (a pull to refresh) may have been cancelled.
+        if syncAgain { Task { await self.catchUp() } }
     }
 
     private func catchUpPass(_ gen: Int) async {
@@ -993,7 +994,8 @@ public actor LiveStore: PoddleDataSource {
         var args: [String: JSONValue] = [:]
         if let podcastId, !podcastId.hasPrefix("local-") { args["podcastId"] = .string(podcastId) }
         _ = try await transport.action("feedActions:refreshNow", (args))
-        await catchUp()
+        // A pass already running may have read past what the refresh just added: wait for a fresh one.
+        await syncNow()
     }
 
     public func observePodcast(_ podcastId: String) async {

@@ -195,8 +195,9 @@ describe("Following a show you're already listening to", () => {
   test("queues an episode you'd marked played and then unplayed again", async () => {
     const t = setup();
     const { newest } = await unfollowedShow(t);
-    await t.mutation(api.episodes.setPlayedState, { episodeId: newest, played: true, at: minutesAgo(40) });
-    await t.mutation(api.episodes.setPlayedState, { episodeId: newest, played: false, at: minutesAgo(30) });
+    // Minutes ago: newer than the system's own LWW time, which is 10 minutes back.
+    await t.mutation(api.episodes.setPlayedState, { episodeId: newest, played: true, at: minutesAgo(5) });
+    await t.mutation(api.episodes.setPlayedState, { episodeId: newest, played: false, at: minutesAgo(2) });
     await t.mutation(api.podcasts.subscribe, { feedUrl: "https://feeds.example.com/unfollowed.xml", at: Date.now() });
     const q = await t.query(api.queue.upNext, {});
     expect(q.map((r) => r.item.episodeId), "an old removal undone by marking unplayed still blocked the follow").toEqual([newest]);

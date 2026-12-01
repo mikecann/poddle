@@ -231,7 +231,10 @@ public final class Account: AuthTokenSource {
         guard let session else { return nil }
         let nowMs = now().timeIntervalSince1970 * 1000
         if !forceRefresh, session.accessTokenExpiresAt - nowMs > 5_000 { return session.accessToken }
-        return await refreshed()?.accessToken ?? self.session?.accessToken
+        if let next = await refreshed() { return next.accessToken }
+        // Refresh failed (offline): the old token, if it's still the same session. Signed out,
+        // or someone else signed in meanwhile: nothing, rather than another person's token.
+        return self.session?.refreshToken == session.refreshToken ? self.session?.accessToken : nil
     }
 
     /// One refresh at a time: refresh tokens rotate, so two at once would trip over each other.
@@ -250,7 +253,7 @@ public final class Account: AuthTokenSource {
                 }
                 // Signed out (or someone else signed in) while this was on its way: don't bring
                 // the old session back.
-                guard self.session?.refreshToken == current.refreshToken else { return self.session }
+                guard self.session?.refreshToken == current.refreshToken else { return nil }
                 next.name = current.name
                 next.email = current.email
                 next.picture = current.picture
@@ -263,7 +266,8 @@ public final class Account: AuthTokenSource {
         }
         refreshing = task
         let result = await task.value
-        refreshing = nil
+        // Signing out let go of it, and the next session may have its own on the way by now.
+        if refreshing == task { refreshing = nil }
         return result
     }
 
@@ -297,6 +301,8 @@ public final class Account: AuthTokenSource {
     private func clear() {
         session = nil
         store.delete()
+        // A refresh still on its way belongs to the old session: the next one mustn't wait on it.
+        refreshing = nil
     }
 }
 

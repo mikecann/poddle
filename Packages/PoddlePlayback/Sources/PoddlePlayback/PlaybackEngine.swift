@@ -142,6 +142,8 @@ public final class PlaybackEngine {
     /// Stops and forgets the current episode.
     public func unload() {
         if isPlaying { closeSegment() }
+        // An interruption's "resume when it ends" was for what's going now, not what loads next.
+        resumeAfterInterruption = false
         stopTicker()
         loudnessTask?.cancel()
         active?.stop()

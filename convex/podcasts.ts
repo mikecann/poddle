@@ -10,7 +10,7 @@ import { ensureLibraryRow, hasSubscribers, podcastView, subscriptionFor } from "
 import { looksPrivate, normalizeFeedUrl } from "./lib/parse";
 import { resolveShowSettings, resolveGlobalSettings, showSettingFields } from "./lib/settings";
 import { globalSettingsDoc, overridesOf, podcastSettingsDoc, resolvedSettingsFor } from "./lib/settingsDb";
-import { findByEnclosure, findByGuid, findByTitleDate } from "./lib/ingest";
+import { findByEnclosure, findByGuid, findByTitleDate, FUTURE_SLACK } from "./lib/ingest";
 import { episodeRows } from "./lib/rows";
 import { queueItemFor, queueTombstone } from "./lib/queue";
 import { logEvent, setInbox, setPlayed, stateFor, systemAt } from "./lib/state";
@@ -240,20 +240,18 @@ export const subscribe = userMutation({
     const firstTime = (await subscriptionFor(ctx, podcast._id))?.subscribedAt === undefined;
     if (await setSubscribed(ctx, podcast, true, at)) {
       await ctx.scheduler.runAfter(0, internal.feedActions.fetchFeed, { podcastId: podcast._id });
-      if (firstTime) await ruleNewestEpisode(ctx, podcast._id);
+      if (firstTime) await ruleNewestEpisode(ctx, podcast._id, at);
     }
     return podcast._id;
   },
 });
 
-const DAY = 86_400_000;
-
-async function ruleNewestEpisode(ctx: UserMutationCtx, podcastId: Id<"podcasts">) {
+async function ruleNewestEpisode(ctx: UserMutationCtx, podcastId: Id<"podcasts">, at: number) {
   const now = Date.now();
   // An item dated in the future (a typo'd year) isn't the newest episode.
   const newest = await ctx.db
     .query("episodes")
-    .withIndex("by_podcast_pubDate", (q) => q.eq("podcastId", podcastId).lte("pubDate", now + DAY))
+    .withIndex("by_podcast_pubDate", (q) => q.eq("podcastId", podcastId).lte("pubDate", now + FUTURE_SLACK))
     .order("desc")
     .first();
   if (!newest || newest.isGhost) return;
@@ -267,7 +265,9 @@ async function ruleNewestEpisode(ctx: UserMutationCtx, podcastId: Id<"podcasts">
   const removed = await queueTombstone(ctx, newest._id);
   if (removed && !(state && state.playedUpdatedAt > removed.deletedAt)) return;
   const settings = await resolvedSettingsFor(ctx, podcastId);
-  if (await applyNewEpisodeRule(ctx, newest, settings.newEpisodes, now)) {
+  // Added at the follow's own time: the system's (10 minutes back) would lose to a removal
+  // that marking it played made a few minutes ago, though it's been unplayed since.
+  if (await applyNewEpisodeRule(ctx, newest, settings.newEpisodes, now, at)) {
     await trimToKeepLatest(ctx, podcastId, settings.keepLatestDownloaded, { system: systemAt(now) });
   }
 }

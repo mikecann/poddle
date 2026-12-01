@@ -4,7 +4,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { env, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { scheduleSyncWake } from "./devices";
 import { asUser, type UserMutationCtx } from "./lib/auth";
-import { upsertEpisode, vIncomingEpisode, vIngestMode } from "./lib/ingest";
+import { datedAt, FUTURE_SLACK, upsertEpisode, vIncomingEpisode, vIngestMode } from "./lib/ingest";
 import { trimToKeepLatest } from "./lib/keepLatest";
 import { hasSubscribers, subscribersOf } from "./lib/library";
 import { addToQueue } from "./lib/queue";
@@ -214,12 +214,6 @@ export const updatePodcastMeta = internalMutation({
 
 /** New items older than this, relative to the previous newest episode, are back-catalogue, not news. */
 const BACKFILL_SLACK = 2 * DAY;
-/**
- * A show's newest-episode date never counts as later than this past now. One
- * item dated in the future (a typo'd year) would otherwise make every real new
- * episode until then look like back catalogue, for everyone following it.
- */
-const FUTURE_SLACK = DAY;
 const MAX_RULED_PER_CHUNK = 10;
 
 export const ingestEpisodes = internalMutation({
@@ -239,25 +233,32 @@ export const ingestEpisodes = internalMutation({
     if (!podcast) return { created: 0, ruled: [] };
     if (!(await holdsLease(ctx, a.podcastId, a.lease))) return { created: 0, ruled: [], lostLease: true };
     const now = Date.now();
-    const notAfter = (at: number | undefined) => (at === undefined ? undefined : Math.min(at, now + FUTURE_SLACK));
-    const previousLatestAt = notAfter(a.previousLatestAt);
+    // An item dated in the future (a typo'd year) must not become the show's newest date, or
+    // every real new episode until then looks like back catalogue, for everyone following it.
+    // The previous newest counts as no later than now, and a stored date no later than a day ahead.
+    const previousLatestAt = a.previousLatestAt === undefined ? undefined : Math.min(a.previousLatestAt, now);
     const subscribers = a.mode === "import" ? [] : await subscribersOf(ctx, a.podcastId);
     let created = 0;
-    let latest = notAfter(podcast.latestEpisodeAt);
+    let latest = podcast.latestEpisodeAt === undefined ? undefined : Math.min(podcast.latestEpisodeAt, now + FUTURE_SLACK);
     const qualifying: Doc<"episodes">[] = [];
+    // On a first fetch the newest episode gets the rule: the first one not dated in the future.
+    const newestReal = Math.max(
+      0,
+      a.episodes.findIndex((e) => e.pubDate === undefined || e.pubDate <= now + FUTURE_SLACK),
+    );
 
     for (const [i, incoming] of a.episodes.entries()) {
       const { episode, created: isNew } = await upsertEpisode(ctx, a.podcastId, incoming, now);
       // Capped from when it was first seen, which doesn't move, so a future-dated item
       // doesn't rewrite the show's date on every ingest.
-      const dated = episode.pubDate === undefined ? undefined : Math.min(episode.pubDate, episode.firstSeenAt + FUTURE_SLACK);
+      const dated = datedAt(episode);
       if (dated !== undefined && (latest === undefined || dated > latest)) latest = dated;
       if (!isNew) continue;
       created++;
       if (!subscribers.length) continue;
       const qualifies =
         a.mode === "initial"
-          ? a.isFirstChunk && i === 0
+          ? a.isFirstChunk && i === newestReal
           : qualifying.length < MAX_RULED_PER_CHUNK &&
             (previousLatestAt === undefined ||
               episode.pubDate === undefined ||
@@ -307,16 +308,18 @@ export async function applyNewEpisodeRule(
   episode: Doc<"episodes">,
   rule: NewEpisodeRule,
   now: number,
+  /** The add's LWW time: the system's by default, or the person's own when they caused it (following). */
+  at = systemAt(now),
 ): Promise<boolean> {
   switch (rule) {
     case "none":
       return false;
     case "upNextTop":
-      return await addToQueue(ctx, episode, "next", systemAt(now), "priority");
+      return await addToQueue(ctx, episode, "next", at, "priority");
     // There's no Inbox any more; a stored `inbox` rule means Up Next bottom.
     case "inbox":
     case "upNextBottom":
-      return await addToQueue(ctx, episode, "bottom", systemAt(now), "priority");
+      return await addToQueue(ctx, episode, "bottom", at, "priority");
   }
 }
 
