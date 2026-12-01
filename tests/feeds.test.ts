@@ -130,6 +130,32 @@ describe("refreshing", () => {
     expect(await queueTitles(t)).toEqual(["Episode 4: Chapters & Transcripts"]);
   });
 
+  test("an item dated far in the future doesn't stop later episodes reaching Up Next", async () => {
+    const t = setup();
+    mockFetch({ [FEED]: fixture("odd-feed.xml") });
+    const podcastId = await subscribeTo(t);
+    // A typo'd year: the publisher dates an item 2099.
+    mockFetch({ [FEED]: withNewItems(newItem(5, "Thu, 15 Oct 2099 00:00:00 GMT")) });
+    await t.action(api.feedActions.refreshNow, { podcastId });
+    vi.setSystemTime(NOW + 86_400_000);
+    mockFetch({ [FEED]: withNewItems(newItem(6, "Thu, 16 Oct 2025 00:00:00 GMT"), newItem(5, "Thu, 15 Oct 2099 00:00:00 GMT")) });
+    const r = await t.action(api.feedActions.refreshNow, { podcastId });
+    expect(r.result?.newEpisodes).toBe(1);
+    expect(await queueTitles(t), "a future-dated item made a real new episode look like back catalogue").toContain("Episode 6: Fresh");
+  });
+
+  test("a show already stuck on a future latest episode date gets new episodes again", async () => {
+    const t = setup();
+    mockFetch({ [FEED]: fixture("odd-feed.xml") });
+    const podcastId = await subscribeTo(t);
+    await t.run(async (ctx) => {
+      await ctx.db.patch(podcastId, { latestEpisodeAt: Date.UTC(2099, 0, 1) });
+    });
+    mockFetch({ [FEED]: withNewItems(newItem(5, "Wed, 15 Oct 2025 00:00:00 GMT")) });
+    await t.action(api.feedActions.refreshNow, { podcastId });
+    expect(await queueTitles(t)).toContain("Episode 5: Fresh");
+  });
+
   /** Subscribed, with the first-fetch episode out of the way and two items queued. */
   async function withQueue(t: T) {
     mockFetch({ [FEED]: fixture("odd-feed.xml") });

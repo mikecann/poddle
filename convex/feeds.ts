@@ -214,6 +214,12 @@ export const updatePodcastMeta = internalMutation({
 
 /** New items older than this, relative to the previous newest episode, are back-catalogue, not news. */
 const BACKFILL_SLACK = 2 * DAY;
+/**
+ * A show's newest-episode date never counts as later than this past now. One
+ * item dated in the future (a typo'd year) would otherwise make every real new
+ * episode until then look like back catalogue, for everyone following it.
+ */
+const FUTURE_SLACK = DAY;
 const MAX_RULED_PER_CHUNK = 10;
 
 export const ingestEpisodes = internalMutation({
@@ -233,14 +239,19 @@ export const ingestEpisodes = internalMutation({
     if (!podcast) return { created: 0, ruled: [] };
     if (!(await holdsLease(ctx, a.podcastId, a.lease))) return { created: 0, ruled: [], lostLease: true };
     const now = Date.now();
+    const notAfter = (at: number | undefined) => (at === undefined ? undefined : Math.min(at, now + FUTURE_SLACK));
+    const previousLatestAt = notAfter(a.previousLatestAt);
     const subscribers = a.mode === "import" ? [] : await subscribersOf(ctx, a.podcastId);
     let created = 0;
-    let latest = podcast.latestEpisodeAt;
+    let latest = notAfter(podcast.latestEpisodeAt);
     const qualifying: Doc<"episodes">[] = [];
 
     for (const [i, incoming] of a.episodes.entries()) {
       const { episode, created: isNew } = await upsertEpisode(ctx, a.podcastId, incoming, now);
-      if (episode.pubDate !== undefined && (latest === undefined || episode.pubDate > latest)) latest = episode.pubDate;
+      // Capped from when it was first seen, which doesn't move, so a future-dated item
+      // doesn't rewrite the show's date on every ingest.
+      const dated = episode.pubDate === undefined ? undefined : Math.min(episode.pubDate, episode.firstSeenAt + FUTURE_SLACK);
+      if (dated !== undefined && (latest === undefined || dated > latest)) latest = dated;
       if (!isNew) continue;
       created++;
       if (!subscribers.length) continue;
@@ -248,9 +259,9 @@ export const ingestEpisodes = internalMutation({
         a.mode === "initial"
           ? a.isFirstChunk && i === 0
           : qualifying.length < MAX_RULED_PER_CHUNK &&
-            (a.previousLatestAt === undefined ||
+            (previousLatestAt === undefined ||
               episode.pubDate === undefined ||
-              episode.pubDate >= a.previousLatestAt - BACKFILL_SLACK);
+              episode.pubDate >= previousLatestAt - BACKFILL_SLACK);
       if (qualifies) qualifying.push(episode);
     }
 
