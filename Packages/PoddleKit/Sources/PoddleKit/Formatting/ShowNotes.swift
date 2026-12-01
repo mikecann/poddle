@@ -24,9 +24,15 @@ public enum ShowNotes {
         let parts = text.split(separator: ":", omittingEmptySubsequences: false).map { Int($0) }
         guard (2...3).contains(parts.count), parts.allSatisfy({ $0 != nil }) else { return nil }
         let values = parts.map { $0! }
-        guard values.dropFirst().allSatisfy({ $0 < 60 }) else { return nil }
-        return Double(values.reduce(0) { $0 * 60 + $1 })
+        // The first part is any number a feed likes ("#999999999999999999:00"), and the sum
+        // used to overflow Int and crash, so add in Double and refuse what no episode reaches.
+        guard values.allSatisfy({ $0 >= 0 }), values.dropFirst().allSatisfy({ $0 < 60 }) else { return nil }
+        let total = values.reduce(0.0) { $0 * 60 + Double($1) }
+        return total <= maxTimestamp ? total : nil
     }
+
+    /// A week: no episode is longer (the server refuses longer durations too).
+    static let maxTimestamp: Double = 7 * 86_400
 
     public static func blocks(html: String) -> [Block] {
         var parser = Parser()

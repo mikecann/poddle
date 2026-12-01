@@ -5,7 +5,7 @@ import Synchronization
 public enum Format {
     /// "1h 4m", "52m", "9m", "2h". Rounds to the nearest minute, with "<1m" for tiny amounts.
     public static func duration(_ seconds: Double) -> String {
-        let minutes = Int((max(0, seconds) / 60).rounded())
+        let minutes = whole((max(0, seconds) / 60).rounded())
         if minutes == 0 { return seconds > 0 ? "<1m" : "0m" }
         let h = minutes / 60, m = minutes % 60
         if h == 0 { return "\(m)m" }
@@ -17,7 +17,7 @@ public enum Format {
 
     /// "1.8", "1.25", "2.0" (no sign), for presets and scales.
     public static func speedNumber(_ rate: Double) -> String {
-        let hundredths = Int((rate * 100).rounded())
+        let hundredths = whole((rate * 100).rounded())
         if hundredths % 10 == 0 { return String(format: "%d.%d", hundredths / 100, (hundredths % 100) / 10) }
         return String(format: "%d.%02d", hundredths / 100, hundredths % 100)
     }
@@ -34,7 +34,7 @@ public enum Format {
 
     /// "41:08", "1:12:40".
     public static func clock(_ seconds: Double) -> String {
-        let total = Int(max(0, seconds).rounded(.down))
+        let total = whole(max(0, seconds).rounded(.down))
         let h = total / 3600, m = (total % 3600) / 60, s = total % 60
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
     }
@@ -44,7 +44,7 @@ public enum Format {
 
     /// "4m 12s", "27h", "1h 3m" for time saved.
     public static func saved(_ seconds: Double) -> String {
-        let s = Int(max(0, seconds).rounded())
+        let s = whole(max(0, seconds).rounded())
         if s < 60 { return "\(s)s" }
         if s < 3600 { return s % 60 == 0 ? "\(s / 60)m" : "\(s / 60)m \(s % 60)s" }
         if s < 36_000 { return duration(Double(s)) }
@@ -52,7 +52,15 @@ public enum Format {
     }
 
     /// "612h".
-    public static func hours(_ seconds: Double) -> String { "\(Int((seconds / 3600).rounded()))h" }
+    public static func hours(_ seconds: Double) -> String { "\(whole((seconds / 3600).rounded()))h" }
+
+    /// `Int(x)` traps on NaN, infinity and anything past Int's range, and a feed can send a
+    /// duration of any of those. Not-a-number counts as 0; the rest is capped far past any episode.
+    static func whole(_ x: Double) -> Int {
+        guard x.isFinite else { return x.isNaN ? 0 : (x > 0 ? cap : -cap) }
+        return Int(min(max(x, -Double(cap)), Double(cap)))
+    }
+    private static let cap = 1_000_000_000_000_000
 
     /// The year-in-review receipt's "+ 3 OTHER SHOWS" line, or nil when there are none to list.
     public static func otherShows(_ count: Int) -> String? {

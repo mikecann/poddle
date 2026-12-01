@@ -119,7 +119,12 @@ struct PodcastView: View {
         .accessibilityIdentifier("podcast.list")
         .scrollContentBackground(.hidden)
         .refreshable { await store.refresh(podcastId: podcastId) }
-        .task(id: podcastId) { await store.observePodcast(podcastId) }
+        .task(id: podcastId) {
+            // A show met through one of its episodes (Discover, a share link) is a stand-in
+            // with no feed URL until its own row arrives; fetch it (a no-op once it's here).
+            _ = await store.loadShared(.show(id: podcastId))
+            await store.observePodcast(podcastId)
+        }
         .sensoryFeedback(.success, trigger: copied)
         .confirmationDialog("Unsubscribe from \(podcast.title)?", isPresented: $confirmUnsubscribe, titleVisibility: .visible) {
             Button("Unsubscribe", role: .destructive) { actions.unsubscribe(podcast) }
@@ -167,6 +172,8 @@ struct PodcastView: View {
                 .raised(Capsule())
             }
             .buttonStyle(.pressable)
+            // Following needs the feed URL, which a stand-in show is still fetching.
+            .disabled(!podcast.subscribed && podcast.feedURL.isEmpty)
             .accessibilityIdentifier("podcast.follow")
 
             Button { app.sheet = .showSettings(podcastId: podcastId) } label: {
@@ -205,10 +212,13 @@ struct PodcastView: View {
     @ViewBuilder private func headerMenu(_ podcast: Podcast) -> some View {
         let actions = EpisodeActions(store: store, player: player, app: app)
         Button { app.sheet = .showSettings(podcastId: podcastId) } label: { Label("Settings", systemImage: "slider.horizontal.3") }
-        if !podcast.isPrivate {
-            ShareLink(item: URL(string: podcast.feedURL)!) { Label("Share feed", systemImage: "square.and.arrow.up") }
+        // A stand-in show has no feed URL yet (see the .task above), and URL(string: "") is nil.
+        if !podcast.isPrivate, let feed = URL(string: podcast.feedURL) {
+            ShareLink(item: feed) { Label("Share feed", systemImage: "square.and.arrow.up") }
         }
-        Button { Clipboard.copy(podcast.feedURL); copied += 1 } label: { Label("Copy feed URL", systemImage: "doc.on.doc") }
+        if !podcast.feedURL.isEmpty {
+            Button { Clipboard.copy(podcast.feedURL); copied += 1 } label: { Label("Copy feed URL", systemImage: "doc.on.doc") }
+        }
         Button { actions.markAllPlayed(podcast) } label: { Label("Mark all played", systemImage: "checkmark.circle") }
         if podcast.subscribed {
             Button(role: .destructive) { confirmUnsubscribe = true } label: { Label("Unsubscribe", systemImage: "minus.circle") }

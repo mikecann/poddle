@@ -73,17 +73,25 @@ public struct ShareLinks: Sendable, Hashable {
         }
     }
 
-    /// `?t=` as seconds ("754"), a clock ("12:34", "1:02:03") or "1h2m3s". Nil if none of those.
+    /// `?t=` as seconds ("754"), a clock ("12:34", "1:02:03") or "1h2m3s". Nil if none of those,
+    /// or if it's past the longest episode there could be.
     static func parseStart(_ raw: String) -> Double? {
-        let t = raw.trimmingCharacters(in: .whitespaces)
+        guard let s = startSeconds(raw.trimmingCharacters(in: .whitespaces)), s.isFinite, s >= 0,
+              s <= ShowNotes.maxTimestamp else { return nil }
+        return s
+    }
+
+    private static func startSeconds(_ t: String) -> Double? {
         if let s = Double(t), s.isFinite, s >= 0 { return s }
+        // ASCII digits only: `isNumber` also passes "١٢" and "½", which Double() can't read.
+        let digit = { (c: Character) in c.isASCII && c.isNumber }
         let clock = t.split(separator: ":", omittingEmptySubsequences: false)
-        if (2...3).contains(clock.count), clock.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) {
-            return clock.reduce(0) { $0 * 60 + Double($1)! }
+        if (2...3).contains(clock.count), clock.allSatisfy({ !$0.isEmpty && $0.allSatisfy(digit) }) {
+            return clock.reduce(0) { $0 * 60 + (Double($1) ?? .nan) }
         }
         var total = 0.0, number = "", sawUnit = false
         for c in t {
-            if c.isNumber { number.append(c); continue }
+            if digit(c) { number.append(c); continue }
             guard let n = Double(number) else { return nil }
             switch c {
             case "h": total += n * 3600

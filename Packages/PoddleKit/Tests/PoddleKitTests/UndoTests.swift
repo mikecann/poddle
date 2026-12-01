@@ -150,6 +150,9 @@ import Testing
         #expect(ShowNotes.seconds(fromTimestamp: "00:00") == 0)
         #expect(ShowNotes.seconds(fromTimestamp: "12:75") == nil)
         #expect(ShowNotes.seconds(fromTimestamp: "abc") == nil)
+        // A feed's "#999999999999999999:00" link overflowed Int and crashed the notes page.
+        #expect(ShowNotes.seconds(fromTimestamp: "999999999999999999:00") == nil)
+        #expect(ShowNotes.seconds(fromTimestamp: "-5:00") == nil)
         #expect(ShowNotes.seekSeconds(URL(string: "poddle-seek://754")!) == 754)
         #expect(ShowNotes.seekSeconds(URL(string: "https://example.com")!) == nil)
     }

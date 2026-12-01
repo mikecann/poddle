@@ -51,7 +51,7 @@ struct MobileDownloadPrompt: ViewModifier {
             }
             Button("Cancel", role: .cancel) {}
         } message: { id in
-            let size = store.episode(id)?.enclosureLength.map { Format.bytes(Int64($0)) }
+            let size = store.episode(id)?.enclosureLength.flatMap { Int64(exactly: $0.rounded()) }.map(Format.bytes)
             Text("Downloads are set to Wi-Fi only." + (size.map { " This one is \($0)." } ?? ""))
         }
     }

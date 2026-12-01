@@ -250,4 +250,13 @@ struct TimeMapTests {
         #expect(map.tag(atPlayerFrame: 1_500)?.content == 6_500)
         #expect(map.endFrame == 2_000)
     }
+
+    /// A stalled producer lets the playhead run past the scheduled audio; trimming to it used to
+    /// remove more tags than the map had and crash.
+    @Test func trimmingPastTheEndKeepsTheLastTag() {
+        var map = TimeMap()
+        map.append((0..<200_000).map { FrameTag(content: Int64($0), edited: Int64($0)) })
+        map.trim(before: 10_000_000)
+        #expect(map.tag(atPlayerFrame: 199_999)?.content == 199_999)
+    }
 }

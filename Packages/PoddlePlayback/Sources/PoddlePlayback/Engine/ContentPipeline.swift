@@ -175,10 +175,11 @@ struct TimeMap {
         return tag
     }
 
-    /// Drops tags before `frame` (they've been played).
+    /// Drops tags before `frame` (they've been played). The playhead can run past the audio
+    /// scheduled so far (a stalled producer), so never drop more than the map holds.
     mutating func trim(before frame: Int64) {
         let s = Int64(Self.stride)
-        let drop = Int((frame - baseFrame) / s) - 1
+        let drop = min(Int((min(frame, endFrame) - baseFrame) / s) - 1, tags.count - 1)
         guard drop > 4_096 else { return }
         tags.removeFirst(drop)
         baseFrame += Int64(drop) * s

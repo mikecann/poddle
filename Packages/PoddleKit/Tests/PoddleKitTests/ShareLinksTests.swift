@@ -24,6 +24,15 @@ struct ShareLinksTests {
         #expect(ShareLinks.parse(URL(string: "https://poddle.mikecann.app/e/jx73abc?t=soon")!) == .episode(id: "jx73abc", startAt: nil))
     }
 
+    /// These used to crash the app as the link opened: Arabic-Indic digits passed `isNumber` and then
+    /// `Double(_)!`, and 1e19 seconds went on to trap `Int` in the clock formatting.
+    @Test func ignoresStartTimesNoEpisodeHas() {
+        for t in ["%D9%A1%D9%A2:%D9%A3%D9%A4", "%C2%BD:00", "1e19", "99999999999:00", "8d", "700000"] {
+            #expect(ShareLinks.parse(URL(string: "poddle://e/jx73abc?t=\(t)")!) == .episode(id: "jx73abc", startAt: nil), "\(t)")
+        }
+        #expect(ShareLinks.parse(URL(string: "poddle://e/jx73abc?t=167:59:59")!) == .episode(id: "jx73abc", startAt: 604_799))
+    }
+
     @Test func ignoresEverythingElse() {
         for s in ["poddle://signed-in?convexAuthCode=x", "https://poddle.mikecann.app/me", "https://poddle.mikecann.app/",
                   "https://poddle.mikecann.app/e/", "https://poddle.mikecann.app/e/a/b", "https://poddle.mikecann.app/e/a%2Fb",

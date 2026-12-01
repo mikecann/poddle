@@ -3,6 +3,20 @@ import Testing
 @testable import PoddleKit
 
 @Suite struct FormatTests {
+    /// A feed can say an episode lasts 1e21 seconds; Int(_) of that used to crash every screen showing it.
+    @Test func survivesDurationsNoEpisodeHas() {
+        for seconds in [1e21, .infinity, -.infinity, .nan, Double.greatestFiniteMagnitude] {
+            _ = Format.duration(seconds)
+            _ = Format.clock(seconds)
+            _ = Format.remainingClock(seconds)
+            _ = Format.saved(seconds)
+            _ = Format.hours(seconds)
+            _ = Format.speed(seconds)
+        }
+        #expect(Format.clock(.nan) == "0:00")
+        #expect(Format.duration(.nan) == "0m")
+    }
+
     @Test func durations() {
         #expect(Format.duration(64 * 60) == "1h 4m")
         #expect(Format.duration(52 * 60) == "52m")
