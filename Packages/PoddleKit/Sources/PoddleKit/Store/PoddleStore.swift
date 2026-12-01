@@ -423,7 +423,7 @@ public final class PoddleStore {
         }
         let doomed = DownloadPlanner.filesToDelete(
             files: files, queue: queueIds, playing: playing, keepLatest: { self.resolved($0).keepLatest.value.count },
-            deletePlayedAfter: g.deletePlayed.interval, capBytes: capBytes, now: nowMillis)
+            deletePlayedAfter: g.deletePlayed.interval, capBytes: capBytes, wanted: Set(wanted), now: nowMillis)
         for id in doomed { downloader.remove(id) }
     }
 

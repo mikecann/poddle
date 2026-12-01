@@ -121,6 +121,23 @@ private let sydney: Calendar = {
         #expect(never.isEmpty)
     }
 
+    @Test func keepLatestNeverDeletesWhatAutoDownloadWants() {
+        // Keep latest 1 on a priority show: the newest file is one played an hour ago (inside its
+        // 24 h), so the fresh episode auto-download wants is the second-newest file.
+        let wanted = DownloadPlanner.autoDownloads(
+            queue: [], episodes: [
+                DownloadPlanner.Candidate(episodeId: "fresh", podcastId: "abc", pubDate: nowMs - day),
+                DownloadPlanner.Candidate(episodeId: "heard", podcastId: "abc", pubDate: nowMs - day / 2, played: true),
+            ],
+            autoDownload: { _ in true }, isPriority: { _ in true }, keepLatest: { _ in 1 }, now: nowMs)
+        #expect(wanted == ["fresh"])
+        let doomed = DownloadPlanner.filesToDelete(
+            files: [file("fresh", show: "abc", daysOld: 1), file("heard", show: "abc", daysOld: 0.5, playedHoursAgo: 1)],
+            queue: [], playing: nil, keepLatest: { _ in 1 }, deletePlayedAfter: 86_400, capBytes: 5 * gb,
+            wanted: Set(wanted), now: nowMs)
+        #expect(doomed.isEmpty)
+    }
+
     @Test func keepsLatestNPerShowButNeverUpNext() {
         let files = [
             file("a1", daysOld: 1), file("a2", daysOld: 2), file("a3", daysOld: 3), file("a4", daysOld: 4),
@@ -247,6 +264,7 @@ private let sydney: Calendar = {
         ep1.removeValue(forKey: "isAuto")
         records["ep1"] = .object(ep1)
         records["ep2"] = .object(ep2)
+        records["ep3"] = ["episodeId": "ep3", "source": ["kind": "cdn"]]  // a shape this build can't read
         try Data(JSONValue.object(records).jsonString.utf8).write(to: index)
 
         let again = makeManager(net)
@@ -255,6 +273,7 @@ private let sydney: Calendar = {
         #expect(again.localFile(for: "ep2") != nil)
         again.setLoudness(-20, for: "ep1")
         #expect(makeManager(net).localFile(for: "ep1") != nil)
+        #expect(String(decoding: try Data(contentsOf: index), as: UTF8.self).contains("ep3"))
     }
 
     @Test func aLateFailureDoesntHideAFinishedFile() async throws {

@@ -154,6 +154,23 @@ private func makeStore(_ fake: FakeTransport, _ disk: LiveDisk, clock: TickingCl
         #expect(names.contains { $0.hasPrefix("outbox-unreadable-") })
     }
 
+    @Test func anOutboxInAShapeThisBuildDoesntKnowIsMovedAside() async throws {
+        let disk = tempDisk()
+        defer { disk.erase() }
+        try FileManager.default.createDirectory(at: disk.directory, withIntermediateDirectories: true)
+        try Data(#"{"version":2,"entries":[{"id":"x"}]}"#.utf8).write(to: disk.outboxURL)
+        #expect(disk.loadOutbox().pending.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: disk.outboxURL.path()))
+    }
+
+    @Test func anOlderSaveOfOursDoesntHideANewerPositionFromElsewhere() {
+        var cache = LibrarySnapshot()
+        cache.apply(.savePosition(episodeId: "e1", position: 1800, device: "ipad"), now: 2_000)
+        // Our earlier save: sent, and painted on top until the next catch-up.
+        let ours = OutboxEntry(mutation: .savePosition(episodeId: "e1", position: 600, device: "phone"), at: 1_000, calls: [])
+        #expect(LiveStore.overlay(cache, [ours]).state("e1").position == 1800)
+    }
+
     @Test func privateSubscribeUsesTheNewPodcastId() async throws {
         let fake = FakeTransport()
         let disk = tempDisk()

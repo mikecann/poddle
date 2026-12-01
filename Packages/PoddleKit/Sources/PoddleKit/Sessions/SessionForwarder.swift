@@ -37,6 +37,9 @@ public struct ListeningCheckpoint: Sendable, Hashable {
 public final class SessionForwarder {
     public private(set) var pending: [String: SessionInput] = [:]
     public private(set) var lastError: String?
+    /// Sessions in the file this build can't read (another build's format), written back as they
+    /// were so a later build can still send them.
+    private var unreadable: [String: JSONValue] = [:]
 
     private let dataSource: any PoddleDataSource
     private let deviceId: String
@@ -56,9 +59,15 @@ public final class SessionForwarder {
         self.persistURL = persistURL
         self.retryAfter = retryAfter
         // One session at a time, so one this build can't read doesn't cost the rest of the listening.
-        if let persistURL, let data = try? Data(contentsOf: persistURL),
-           let saved = try? JSONDecoder().decode([String: JSONValue].self, from: data) {
-            pending = saved.compactMapValues { try? JSONDecoder().decode(SessionInput.self, from: Data($0.jsonString.utf8)) }
+        if let persistURL, let data = try? Data(contentsOf: persistURL) {
+            if let saved = try? JSONDecoder().decode([String: JSONValue].self, from: data) {
+                for (id, raw) in saved {
+                    if let s = try? JSONDecoder().decode(SessionInput.self, from: Data(raw.jsonString.utf8)) { pending[id] = s } else { unreadable[id] = raw }
+                }
+            } else {
+                let aside = persistURL.deletingPathExtension().appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970)).json")
+                try? FileManager.default.moveItem(at: persistURL, to: aside)
+            }
         }
     }
 
@@ -122,10 +131,12 @@ public final class SessionForwarder {
 
     private func save() {
         guard let persistURL else { return }
-        if pending.isEmpty {
+        if pending.isEmpty && unreadable.isEmpty {
             try? FileManager.default.removeItem(at: persistURL)
-        } else if let data = try? JSONEncoder().encode(pending) {
-            try? data.write(to: persistURL, options: .atomic)
+            return
         }
+        var all = unreadable
+        for (id, s) in pending { if let raw = try? JSONValue.decode(JSONEncoder().encode(s)) { all[id] = raw } }
+        if let data = try? JSONEncoder().encode(all) { try? data.write(to: persistURL, options: .atomic) }
     }
 }

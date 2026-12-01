@@ -59,6 +59,11 @@ public struct OutboxFile: Codable, Sendable, Hashable {
     /// One entry at a time, so one this build can't read doesn't cost every other queued action.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        // Every build writes `pending`: an object without it is a shape this build doesn't know, so
+        // it's moved aside rather than read as empty and saved over.
+        guard c.contains(.pending) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Not an outbox this build can read"))
+        }
         var unread: [JSONValue] = []
         func entries(_ key: CodingKeys) throws -> [OutboxEntry] {
             try (c.decodeIfPresent([Lenient].self, forKey: key) ?? []).compactMap { slot in

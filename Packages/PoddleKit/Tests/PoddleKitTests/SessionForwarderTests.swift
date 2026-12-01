@@ -134,6 +134,10 @@ private actor RecordingSource: PoddleDataSource {
 
         let relaunched = SessionForwarder(dataSource: RecordingSource(), deviceId: "dev1", persistURL: file)
         #expect(relaunched.pending.keys.sorted() == [id.uuidString.lowercased()])
+        // Sending the one it can read keeps the other in the file for a build that can.
+        await relaunched.flush()
+        #expect(relaunched.pending.isEmpty)
+        #expect(String(decoding: try Data(contentsOf: file), as: UTF8.self).contains("other"))
     }
 
     @Test func dropsEmptySessions() async {

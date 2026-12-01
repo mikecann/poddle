@@ -71,6 +71,22 @@ async function runImport(t: T, assumedSpeed = 1.5) {
   return (await t.query(api.overcastImport.getImport, { batchId }))!;
 }
 
+describe("dates in the export", () => {
+  test("a typo'd future date doesn't lock an episode in Up Next or hide the ones published since", async () => {
+    const t = setup();
+    // TTW 2 says 2099 and has no last-changed date, so its own date is all the import has.
+    const opml = fixture("overcast-all-data.opml")
+      .replace('pubDate="2025-09-08T10:00:00-04:00" title="TTW 2: Halfway"', 'pubDate="2099-09-08T10:00:00-04:00" title="TTW 2: Halfway"')
+      .replace(' userUpdatedDate="2025-09-09T07:30:00+10:00" progress="1834"', ' progress="1834"');
+    await t.mutation(api.overcastImport.startOvercastImport, { opml, assumedSpeed: 1.5 });
+    await drain(t);
+    const queue = await t.query(api.queue.upNext, {});
+    expect(queue.map((q) => q.row.episode.title)).toContain("TTW 6: Brand new");
+    const halfway = queue.find((q) => q.row.episode.title === "TTW 2: Halfway")!;
+    expect(await t.mutation(api.queue.remove, { episodeId: halfway.item.episodeId, at: Date.now() })).toBe(true);
+  });
+});
+
 async function snapshot(t: T) {
   const podcasts = await podcastViews(t);
   return await t.run(async (ctx) => ({

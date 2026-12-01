@@ -72,13 +72,15 @@ public enum DownloadPlanner {
 
     /// Files to delete, in the order the rules pick them:
     /// 1. Played episodes, `deletePlayedAfter` seconds after they were played (nil = never).
-    /// 2. Per show, everything beyond its `keepLatest` newest. Up Next items don't count and are kept.
-    ///    A show with no limit (`keepLatest` nil, "All") skips this step.
+    /// 2. Per show, everything beyond its `keepLatest` newest. Up Next items don't count and are kept,
+    ///    and so are `wanted` ones (what `autoDownloads` asks for): its newest N can differ from the
+    ///    files' newest N (a played or archived file counts here), and deleting one it wants only
+    ///    downloads it again. A show with no limit (`keepLatest` nil, "All") skips this step.
     /// 3. If still over `capBytes`: files not in Up Next (played first, then oldest), then Up Next
     ///    from the bottom. The top `protectedQueueCount` items and whatever's playing are never deleted.
     public static func filesToDelete(
         files: [DownloadedFile], queue: [String], playing: String?, keepLatest: (String) -> Int?,
-        deletePlayedAfter: TimeInterval?, capBytes: Int64, now: Millis
+        deletePlayedAfter: TimeInterval?, capBytes: Int64, wanted: Set<String> = [], now: Millis
     ) -> [String] {
         let queuePosition = Dictionary(queue.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         func isKept(_ f: DownloadedFile) -> Bool { f.episodeId == playing }
@@ -99,7 +101,9 @@ public enum DownloadPlanner {
         let loose = files.filter { queuePosition[$0.episodeId] == nil && !doomedSet.contains($0.episodeId) }
         for (podcastId, showFiles) in Dictionary(grouping: loose, by: \.podcastId) {
             guard let keep = keepLatest(podcastId) else { continue }
-            for f in showFiles.sorted(by: { $0.pubDate > $1.pubDate }).dropFirst(max(0, keep)) { delete(f) }
+            for f in showFiles.sorted(by: { $0.pubDate > $1.pubDate }).dropFirst(max(0, keep)) where !wanted.contains(f.episodeId) {
+                delete(f)
+            }
         }
 
         var used = files.filter { !doomedSet.contains($0.episodeId) }.reduce(Int64(0)) { $0 + $1.bytes }

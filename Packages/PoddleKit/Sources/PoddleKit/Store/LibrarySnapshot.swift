@@ -123,6 +123,9 @@ extension LibrarySnapshot {
             }
 
         case let .savePosition(episodeId, position, device):
+            // Last writer wins, as on the server: a save of ours that's sent but still painted on top
+            // (until the next catch-up) mustn't hide a newer position from another device.
+            guard now >= state(episodeId).positionUpdatedAt else { return }
             update(episodeId, now: now) {
                 $0.position = max(0, position)
                 $0.positionUpdatedAt = now

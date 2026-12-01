@@ -124,6 +124,8 @@ final class EnginePlayer: PoddlePlayer {
             let art = await artwork ?? nil
             guard generation == self.loadGeneration else { return }
             self.chapters = loadedChapters
+            // Another device (or the server, after a relaunch) may have moved it on meanwhile.
+            self.adoptNewerPosition(episodeId)
             // A seek or skip while it loaded moved pendingPosition on from `start`.
             self.startEngine(item: item, start: self.pendingPosition, chapters: loadedChapters, artwork: art)
         }
@@ -319,6 +321,7 @@ final class EnginePlayer: PoddlePlayer {
     private func tick() {
         syncSettings()
         updateRouteName()
+        if let id = currentEpisodeId, engine.item == nil { adoptNewerPosition(id) }
         guard let id = currentEpisodeId, engine.item?.id == id else { return }
 
         // Paused from the lock screen, AirPods or an interruption: save where it stopped.
@@ -367,10 +370,28 @@ final class EnginePlayer: PoddlePlayer {
     /// had that this device's cache didn't, after a relaunch), so pressing play or switching carries
     /// on from it rather than putting this device's old copy back.
     private func adoptNewerPosition(_ id: String) {
-        guard !playWhenLoaded, !engine.isPlaying, engine.item?.id == id, !isDirty, let synced,
-              let state = store.item(id)?.state, !state.played,
-              state.positionUpdatedAt > synced.stamp, abs(state.position - synced.store) > 1 else { return }
-        engine.seek(to: state.position)
+        guard id == currentEpisodeId, var synced, let state = store.item(id)?.state, !state.played else { return }
+        // Our own save, stamped lower by the server (this device's clock runs ahead): go by its stamp.
+        if abs(state.position - synced.store) <= 1, state.positionUpdatedAt < synced.stamp {
+            synced.stamp = state.positionUpdatedAt
+            self.synced = synced
+        }
+        guard state.positionUpdatedAt > synced.stamp, abs(state.position - synced.store) > 1 else { return }
+        guard let loaded = engine.item else {
+            // Still loading: start there instead, unless a seek has already moved where it starts.
+            guard abs(pendingPosition - synced.engine) <= 0.5 else { return }
+            pendingPosition = state.position
+            self.synced = (state.position, state.positionUpdatedAt, state.position)
+            return
+        }
+        guard loaded.id == id, !playWhenLoaded, !engine.isPlaying, !isDirty else { return }
+        if engine.duration > 0, state.position > engine.duration {
+            // Past the length the engine has (often the feed's, short of the file's), where a seek
+            // would clamp it: start the episode again there instead.
+            try? engine.load(loaded, startAt: state.position)
+        } else {
+            engine.seek(to: state.position)
+        }
         self.synced = (state.position, state.positionUpdatedAt, engine.position)
     }
 

@@ -87,6 +87,39 @@ describe("mark all played", () => {
   });
 });
 
+describe("mark all played, racing a fetch", () => {
+  test("leaves an episode a fetch lands while the batches run alone", async () => {
+    const T0 = BASE + 30 * 86_400_000;
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    try {
+      const t = setup();
+      const { podcastId } = await seedShow(t, 2);
+      await t.mutation(api.podcasts.markAllPlayed, { podcastId, at: T0 });
+      // Seconds later, before the batches have run, the poller lands and queues a new episode.
+      vi.setSystemTime(T0 + 2000);
+      const fresh = await t.run((ctx) =>
+        ctx.db.insert("episodes", {
+          podcastId,
+          title: "Fresh",
+          guid: "fresh",
+          pubDate: T0 + 2000,
+          transcripts: [],
+          isGhost: false,
+          firstSeenAt: T0 + 2000,
+          updatedAt: T0 + 2000,
+        }),
+      );
+      await t.mutation(api.queue.add, { episodeId: fresh, position: "bottom", at: T0 + 2000 - 10 * 60_000 });
+      await drain(t);
+      expect((await t.query(api.episodes.get, { episodeId: fresh }))!.row.state?.played ?? false).toBe(false);
+      expect((await t.query(api.queue.upNext, {})).map((r) => r.item.episodeId)).toEqual([fresh]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("Inbox leftovers", () => {
   test("archive all older only touches older Inbox episodes of that show", async () => {
     const t = setup();

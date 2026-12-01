@@ -312,7 +312,13 @@ export const markAllPlayed = userMutation({
   args: { podcastId: v.id("podcasts"), at: v.number(), beforePubDate: v.optional(v.number()) },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await ctx.scheduler.runAfter(0, internal.podcasts.markAllPlayedBatch, { ...args, at: clientAt(args.at), userId: ctx.userId, cursor: null });
+    const now = Date.now();
+    const at = clientAt(args.at, now);
+    // Episodes first seen after this (an offline phone replaying the tap hours later, or a fetch
+    // landing while the batches run) weren't on the screen it was tapped on, so they're left alone.
+    // The slack covers a phone clock running a little slow; nothing newer than now can be included.
+    const cutoff = Math.min(at + CLIENT_CLOCK_SLACK_MS, now);
+    await ctx.scheduler.runAfter(0, internal.podcasts.markAllPlayedBatch, { ...args, at, cutoff, userId: ctx.userId, cursor: null });
     return null;
   },
 });
@@ -323,10 +329,11 @@ export const markAllPlayedBatch = internalMutation({
     podcastId: v.id("podcasts"),
     at: v.number(),
     beforePubDate: v.optional(v.number()),
+    cutoff: v.optional(v.number()),
     cursor: v.union(v.string(), v.null()),
   },
   returns: v.null(),
-  handler: async (rawCtx, { userId, podcastId, at, beforePubDate, cursor }) => {
+  handler: async (rawCtx, { userId, podcastId, at, beforePubDate, cutoff, cursor }) => {
     const ctx = asUser(rawCtx, userId);
     const page = await ctx.db
       .query("episodes")
@@ -334,11 +341,10 @@ export const markAllPlayedBatch = internalMutation({
         beforePubDate === undefined ? q.eq("podcastId", podcastId) : q.eq("podcastId", podcastId).lt("pubDate", beforePubDate),
       )
       .paginate({ cursor, numItems: 100 });
-    // Bulk marking isn't listening, so it doesn't count towards completion stats. Episodes that
-    // arrived after the tap (an offline phone replaying it hours later) weren't on the screen it was
-    // tapped on, so they're left alone. The slack covers a phone clock running a little slow.
+    // Bulk marking isn't listening, so it doesn't count towards completion stats. (A batch
+    // scheduled before `cutoff` existed has none and marks the lot, as it did then.)
     for (const episode of page.page) {
-      if (episode.firstSeenAt > at + CLIENT_CLOCK_SLACK_MS) continue;
+      if (cutoff !== undefined && episode.firstSeenAt > cutoff) continue;
       await setPlayed(ctx, episode, true, at, { countCompletion: false });
     }
     if (!page.isDone) {
@@ -347,6 +353,7 @@ export const markAllPlayedBatch = internalMutation({
         podcastId,
         at,
         beforePubDate,
+        cutoff,
         cursor: page.continueCursor,
       });
     }

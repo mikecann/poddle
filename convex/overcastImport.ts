@@ -5,7 +5,7 @@ import { internalQuery, type MutationCtx } from "./_generated/server";
 import { ensureFeedState } from "./feeds";
 import { asUser, userMutation, userQuery, type UserMutationCtx } from "./lib/auth";
 import { ensureLibraryRow, hasSubscribers, subscriptionFor } from "./lib/library";
-import { findByEnclosure, findByGuid, findByLink, findByTitleDate, findByUniqueTitle } from "./lib/ingest";
+import { findByEnclosure, findByGuid, findByLink, findByTitleDate, findByUniqueTitle, FUTURE_SLACK } from "./lib/ingest";
 import { countsAsListened } from "./lib/opml";
 import { enclosureKey } from "./lib/parse";
 import { addToQueue, queueItemFor, type AddedBy } from "./lib/queue";
@@ -226,12 +226,13 @@ export const stageFeeds = machines.internalMutation({
       }
       // LWW on Overcast's added date, so anything changed in Poddle since wins. Never later than
       // the import itself: a date in the future would beat every change made in Poddle until then.
-      const at = Math.min(feed.addedAt ?? 1, owned.batch.startedAt);
+      const addedAt = feed.addedAt === undefined ? undefined : Math.min(feed.addedAt, owned.batch.startedAt);
+      const at = addedAt ?? 1;
       if (feed.subscribed) {
         await setSubscribed(ctx, podcast, true, at);
         subscribed++;
       } else {
-        await importUnsubscribed(ctx, podcast, at, feed.addedAt);
+        await importUnsubscribed(ctx, podcast, at, addedAt);
       }
       if (feed.notifications) await setShowOverride(ctx, podcast._id, { notifications: true }, at);
       // The import fetches the feed itself; keep the poller off it until then.
@@ -241,10 +242,13 @@ export const stageFeeds = machines.internalMutation({
       let newestExportedAt: number | undefined;
       for (const e of feed.episodes) {
         await ctx.db.insert("importItems", { batchId, podcastId: podcast._id, ...e });
-        if (e.pubDate !== undefined) newestExportedAt = Math.max(newestExportedAt ?? -Infinity, e.pubDate);
+        // A typo'd future date isn't the newest exported episode: it would hide every real one since.
+        if (e.pubDate !== undefined && e.pubDate <= owned.batch.startedAt + FUTURE_SLACK) {
+          newestExportedAt = Math.max(newestExportedAt ?? -Infinity, e.pubDate);
+        }
       }
       episodes += feed.episodes.length;
-      await queueShow(machineCtx, { batchId, podcastId: podcast._id, newestExportedAt, addedAt: feed.addedAt });
+      await queueShow(machineCtx, { batchId, podcastId: podcast._id, newestExportedAt, addedAt });
     }
     await bumpCounts(ctx, batchId, { podcasts: feeds.length, subscribedPodcasts: subscribed, episodes });
     return null;
@@ -362,7 +366,7 @@ export const beginFetching = machines.internalMutation({
     const priority = await resolve(upNextPlan.priorityPodcastIds);
     for (const podcast of priority) {
       const sub = await subscriptionFor(ctx, podcast._id);
-      await setShowOverride(ctx, podcast._id, { newEpisodes: "upNextTop" }, sub?.subscribedAt ?? 1);
+      await setShowOverride(ctx, podcast._id, { newEpisodes: "upNextTop" }, Math.min(sub?.subscribedAt ?? 1, owned.batch.startedAt));
     }
     await ctx.db.patch("importBatches", batchId, {
       warning,
@@ -776,7 +780,7 @@ async function applyImportedState(
   }
   if (content <= 0) return {};
   const wall = content / batch.assumedSpeed;
-  const endedAt = item.userUpdatedAt;
+  const endedAt = Math.min(item.userUpdatedAt, batch.startedAt);
   const startedAt = endedAt - Math.round(wall * 1000);
   await upsertSession(ctx, {
     sessionId: `overcast:${item.overcastId}`,
