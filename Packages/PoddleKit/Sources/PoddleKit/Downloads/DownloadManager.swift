@@ -294,8 +294,9 @@ public final class DownloadManager {
         for record in records.values {
             if let name = record.fileName { try? FileManager.default.removeItem(at: directory.appending(path: name)) }
         }
-        for raw in unreadableRecords.values {
-            if let name = raw["fileName"]?.string { try? FileManager.default.removeItem(at: directory.appending(path: name)) }
+        // Everything in the folder, so files only an unreadable or moved-aside index knew go too.
+        for item in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] {
+            try? FileManager.default.removeItem(at: item)
         }
         unreadableRecords = [:]
         loadDegraded = false
@@ -561,7 +562,7 @@ public final class DownloadManager {
         case let .finished(id, taskId, fileName, bytes):
             if tasks[id]?.taskIdentifier == taskId { tasks[id] = nil }
             guard var r = records[id] else {
-                if loadDegraded {
+                if loadDegraded, cancelled.remove(taskId) == nil {
                     // Maybe a record this build couldn't read: keep the file it finished with.
                     records[id] = DownloadRecord(
                         episodeId: id, remoteURL: "", state: .done, bytesWritten: bytes, bytesExpected: bytes, fileName: fileName,

@@ -313,7 +313,10 @@ private let sydney: Calendar = {
         _ = manager.request("ep1", url: src)
         _ = manager.request("ep2", url: src)
         await waitFor { manager.records["ep1"]?.state == .done && manager.records["ep2"]?.state == .done }
-        let files = [try #require(manager.localFile(for: "ep1")), try #require(manager.localFile(for: "ep2"))]
+        // And a file only an index this build couldn't read knew about.
+        let orphan = dir.appending(path: "ep9.mp3")
+        try Data(repeating: 1, count: 10).write(to: orphan)
+        let files = [try #require(manager.localFile(for: "ep1")), try #require(manager.localFile(for: "ep2")), orphan]
         manager.removeAll()
         #expect(manager.records.isEmpty)
         #expect(manager.storageUsed == 0)
