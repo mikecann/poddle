@@ -45,7 +45,10 @@ export async function ensureFeedState(ctx: MutationCtx, podcastId: Id<"podcasts"
   const now = Date.now();
   const existing = await feedStateFor(ctx, podcastId);
   if (existing) {
-    await ctx.db.patch("feedStates", existing._id, { active, ...(checkNow ? { nextCheckAt: now } : {}) });
+    // Every fetch comes through here twice; an unchanged row isn't worth a write.
+    if (existing.active !== active || checkNow) {
+      await ctx.db.patch("feedStates", existing._id, { active, ...(checkNow ? { nextCheckAt: now } : {}) });
+    }
     return existing._id;
   }
   return await ctx.db.insert("feedStates", { podcastId, active, nextCheckAt: now, consecutiveErrors: 0 });

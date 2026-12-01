@@ -28,8 +28,11 @@ export function parseDuration(raw: unknown): number | undefined {
   return undefined;
 }
 
+/** No episode runs a week: a longer `itunes:duration` is garbage, and the app's clock maths can't hold it. */
+const MAX_DURATION_SECS = 7 * 86_400;
+
 function roundSecs(n: number): number | undefined {
-  if (!Number.isFinite(n) || n <= 0) return undefined;
+  if (!Number.isFinite(n) || n <= 0 || n > MAX_DURATION_SECS) return undefined;
   return Math.round(n * 1000) / 1000;
 }
 
@@ -72,6 +75,15 @@ export function parseIntOrUndefined(raw: unknown): number | undefined {
   if (raw === undefined || raw === null || raw === "") return undefined;
   const n = Number.parseInt(String(raw).trim(), 10);
   return Number.isFinite(n) ? n : undefined;
+}
+
+/** Larger than any real episode file; a bigger enclosure `length` is garbage the app can't size. */
+const MAX_ENCLOSURE_BYTES = 100 * 1024 ** 3;
+
+/** An enclosure's `length` in bytes, or undefined when it's missing, zero, negative or implausible. */
+export function parseByteLength(raw: unknown): number | undefined {
+  const n = parseIntOrUndefined(raw);
+  return n !== undefined && n > 0 && n <= MAX_ENCLOSURE_BYTES ? n : undefined;
 }
 
 /** URL without query string or fragment. */

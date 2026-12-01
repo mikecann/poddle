@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { discoverFeedLink, parseFeed } from "../convex/lib/feedParser";
-import { enclosureKey, normalizeFeedUrl, parseAppleId, parseDate, parseDuration, snippet, truncate } from "../convex/lib/parse";
+import { enclosureKey, normalizeFeedUrl, parseAppleId, parseByteLength, parseDate, parseDuration, snippet, truncate } from "../convex/lib/parse";
 import { fixture } from "./helpers";
 
 describe("parseDuration", () => {
@@ -19,6 +19,20 @@ describe("parseDuration", () => {
   ])("%s → %d", (raw, secs) => expect(parseDuration(raw)).toBe(secs));
 
   test.each(["", "0", "abc", "-5", undefined])("%s → undefined", (raw) => expect(parseDuration(raw)).toBeUndefined());
+
+  // A 21-digit duration crashed the app's clock formatting (Int of 1e21).
+  test.each(["999999999999999999999", "200:00:00", "PT9999H"])("implausible %s → undefined", (raw) => expect(parseDuration(raw)).toBeUndefined());
+});
+
+describe("parseByteLength", () => {
+  test.each([
+    ["52428800", 52428800],
+    ["0", undefined],
+    ["-5", undefined],
+    ["9999999999999999999999999", undefined],
+    ["", undefined],
+    [undefined, undefined],
+  ])("%s → %s", (raw, bytes) => expect(parseByteLength(raw)).toBe(bytes));
 });
 
 describe("parseDate", () => {

@@ -1,5 +1,5 @@
 import { XMLParser } from "fast-xml-parser";
-import { parseDate, parseDuration, parseIntOrUndefined, snippet } from "./parse";
+import { parseByteLength, parseDate, parseDuration, parseIntOrUndefined, snippet } from "./parse";
 
 // RSS 2.0 (+ iTunes and Podcasting 2.0 namespaces) and Atom. Pure: no Convex imports.
 
@@ -177,8 +177,7 @@ function parseRssItem(item: Node, feedUrl?: string): ParsedEpisode | undefined {
     if (!isAudioOrVideo(type, url)) continue;
     enclosureUrl = resolveUrl(url, feedUrl);
     enclosureType = type;
-    enclosureLength = parseIntOrUndefined(attr(e, "length") ?? attr(e, "fileSize"));
-    if (enclosureLength === 0) enclosureLength = undefined;
+    enclosureLength = parseByteLength(attr(e, "length") ?? attr(e, "fileSize"));
     break;
   }
   if (!enclosureUrl) return undefined;
@@ -230,7 +229,7 @@ function parseAtom(feed: Node, feedUrl?: string): ParsedFeed {
       guid: text(entry.id),
       enclosureUrl: resolveUrl(href, feedUrl)!,
       enclosureType: attr(enc, "type"),
-      enclosureLength: parseIntOrUndefined(attr(enc, "length")) || undefined,
+      enclosureLength: parseByteLength(attr(enc, "length")),
       title,
       showNotesHtml,
       summary: snippet(text(entry.summary) ?? showNotesHtml),
