@@ -31,6 +31,26 @@ public struct DownloadRecord: Codable, Sendable, Hashable {
     }
 }
 
+extension DownloadRecord {
+    /// Fields a build added later read as their defaults, so an older index still loads.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        episodeId = try c.decode(String.self, forKey: .episodeId)
+        remoteURL = try c.decode(String.self, forKey: .remoteURL)
+        state = try c.decode(State.self, forKey: .state)
+        bytesWritten = try c.decodeIfPresent(Int64.self, forKey: .bytesWritten) ?? 0
+        bytesExpected = try c.decodeIfPresent(Int64.self, forKey: .bytesExpected) ?? 0
+        fileName = try c.decodeIfPresent(String.self, forKey: .fileName)
+        taskAllowsMobile = try c.decodeIfPresent(Bool.self, forKey: .taskAllowsMobile) ?? false
+        oneOffMobile = try c.decodeIfPresent(Bool.self, forKey: .oneOffMobile) ?? false
+        isAuto = try c.decodeIfPresent(Bool.self, forKey: .isAuto) ?? false
+        completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
+        loudness = try c.decodeIfPresent(Double.self, forKey: .loudness)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        requestedAt = try c.decodeIfPresent(Date.self, forKey: .requestedAt)
+    }
+}
+
 /// Bytes for one download, observed only by the small views that draw progress. Kept out of
 /// `DownloadManager.records` so progress ticks don't rebuild every list that shows episodes.
 @MainActor
@@ -236,6 +256,8 @@ public final class DownloadManager {
     public func resolvePrompt(_ choice: MobilePromptChoice, episodeId: String, url: URL) {
         let outcome = policy.resolve(choice, now: now())
         updateSettings(outcome.settings)
+        // It finished while the prompt was up (Wi-Fi came back): starting again would hide the file.
+        guard records[episodeId]?.state != .done else { return }
         start(episodeId, url: url, allowsMobile: outcome.allowsMobile, oneOff: outcome.oneOff, auto: false)
     }
 
@@ -527,8 +549,11 @@ public final class DownloadManager {
 
         case let .failed(id, taskId, message, resumeData):
             if cancelled.remove(taskId) != nil { return }
-            guard let id, records[id] != nil else { return }
+            guard let id, let record = records[id] else { return }
             if tasks[id]?.taskIdentifier == taskId { tasks[id] = nil }
+            // A second task for a download that has already finished (a relaunch race) failing or
+            // being cancelled mustn't hide the file it finished with.
+            if record.state == .done { return }
             if let resumeData {
                 try? resumeData.write(to: resumeURL(id), options: .atomic)
                 // Dropped connection: carry on from where it got to in a moment, once the network allows.
@@ -558,8 +583,14 @@ public final class DownloadManager {
     func resumeURL(_ id: String) -> URL { directory.appending(path: ".resume/\(SessionDelegate.safeName(id)).resume") }
 
     private func loadRecords() {
-        guard let data = try? Data(contentsOf: recordsURL),
-              let saved = try? JSONDecoder().decode([String: DownloadRecord].self, from: data) else { return }
+        guard let data = try? Data(contentsOf: recordsURL) else { return }
+        // One record at a time, so one this build can't read doesn't forget every download. A file
+        // that isn't JSON at all is moved aside rather than saved over.
+        guard let raw = try? JSONDecoder().decode([String: JSONValue].self, from: data) else {
+            try? FileManager.default.moveItem(at: recordsURL, to: directory.appending(path: "downloads-unreadable-\(Int(Date().timeIntervalSince1970)).json"))
+            return
+        }
+        let saved = raw.compactMapValues { try? JSONDecoder().decode(DownloadRecord.self, from: Data($0.jsonString.utf8)) }
         // Drop finished downloads whose file has gone (deleted by the system or by hand).
         records = saved.filter { _, r in
             guard r.state == .done else { return true }

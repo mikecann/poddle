@@ -118,6 +118,24 @@ private actor RecordingSource: PoddleDataSource {
         #expect(!FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
     }
 
+    @Test func oneSessionThisBuildCantReadDoesntCostTheRest() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "poddle-sessions-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let source = RecordingSource()
+        await source.failNext(5)
+        let f = SessionForwarder(dataSource: source, deviceId: "dev1", persistURL: file, retryAfter: .seconds(3600))
+        f.record(checkpoint(after: 30))
+        await f.flush()
+
+        // Another build wrote a second session this one can't read (a field it doesn't have).
+        guard case var .object(saved) = try JSONValue.decode(Data(contentsOf: file)) else { Issue.record("no file"); return }
+        saved["other"] = ["sessionId": "other", "episodeId": "ep2"]
+        try Data(JSONValue.object(saved).jsonString.utf8).write(to: file)
+
+        let relaunched = SessionForwarder(dataSource: RecordingSource(), deviceId: "dev1", persistURL: file)
+        #expect(relaunched.pending.keys.sorted() == [id.uuidString.lowercased()])
+    }
+
     @Test func dropsEmptySessions() async {
         let source = RecordingSource()
         let f = SessionForwarder(dataSource: source, deviceId: "dev1")

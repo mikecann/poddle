@@ -231,6 +231,49 @@ private let sydney: Calendar = {
         #expect(!FileManager.default.fileExists(atPath: local.path(percentEncoded: false)))
     }
 
+    @Test func aRecordThisBuildCantReadDoesntForgetTheRest() async throws {
+        let net = ManualNetworkMonitor(.wifi)
+        let manager = makeManager(net)
+        _ = manager.request("ep1", url: try sampleFile())
+        await waitFor { manager.records["ep1"]?.state == .done }
+
+        // An older build's record (no isAuto yet) next to a newer build's (a state this one doesn't have).
+        let index = dir.appending(path: "downloads.json")
+        guard case var .object(records) = try JSONValue.decode(Data(contentsOf: index)),
+              case var .object(ep1)? = records["ep1"] else { Issue.record("no index"); return }
+        var ep2 = ep1
+        ep2["episodeId"] = "ep2"
+        ep2["state"] = "removedByUser"
+        ep1.removeValue(forKey: "isAuto")
+        records["ep1"] = .object(ep1)
+        records["ep2"] = .object(ep2)
+        try Data(JSONValue.object(records).jsonString.utf8).write(to: index)
+
+        let again = makeManager(net)
+        #expect(again.localFile(for: "ep1") != nil)
+        again.setLoudness(-20, for: "ep1")
+        #expect(makeManager(net).localFile(for: "ep1") != nil)
+    }
+
+    @Test func aLateFailureDoesntHideAFinishedFile() async throws {
+        let manager = makeManager(ManualNetworkMonitor(.wifi))
+        _ = manager.request("ep1", url: try sampleFile())
+        await waitFor { manager.records["ep1"]?.state == .done }
+        // A second task for the same episode (a relaunch race) is cancelled or fails afterwards.
+        manager.handle(.failed("ep1", taskId: 9_999, message: "cancelled", resumeData: nil))
+        #expect(manager.localFile(for: "ep1") != nil)
+    }
+
+    @Test func theMobilePromptDoesntRestartADownloadThatFinished() async throws {
+        let manager = makeManager(ManualNetworkMonitor(.wifi))
+        _ = manager.request("ep1", url: try sampleFile())
+        await waitFor { manager.records["ep1"]?.state == .done }
+        // The prompt was still up when Wi-Fi came back and the download finished.
+        manager.resolvePrompt(.waitForWifi, episodeId: "ep1", url: slow("ep1"))
+        #expect(manager.localFile(for: "ep1") != nil)
+        manager.remove("ep1")
+    }
+
     @Test func removeAllDeletesEveryFile() async throws {
         let net = ManualNetworkMonitor(.wifi)
         let manager = makeManager(net)

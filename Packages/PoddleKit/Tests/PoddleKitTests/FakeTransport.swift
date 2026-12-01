@@ -33,6 +33,9 @@ final class FakeTransport: ConvexTransport, @unchecked Sendable {
     var rejects: Set<String> { get { locked { _rejects } } set { locked { _rejects = newValue } } }
     /// Fail this many upcoming mutations with a network error, then succeed.
     var failNext: Int { get { locked { _failNext } } set { locked { _failNext = newValue } } }
+    /// Fail this many upcoming mutations the way a Convex hiccup arrives (the function "threw"), then succeed.
+    var serverErrorsNext: Int { get { locked { _serverErrorsNext } } set { locked { _serverErrorsNext = newValue } } }
+    private var _serverErrorsNext = 0
     var mutations: [Call] { locked { _mutations } }
     var queries: [Call] { locked { _queries } }
     var actions: [Call] { locked { _actions } }
@@ -55,6 +58,7 @@ final class FakeTransport: ConvexTransport, @unchecked Sendable {
         let outcome: TransportError? = locked {
             if !_online { return .network("offline") }
             if _failNext > 0 { _failNext -= 1; return .network("flaky") }
+            if _serverErrorsNext > 0 { _serverErrorsNext -= 1; return .server("[Request ID: 1] Server Error") }
             if _rejects.contains(name) { return .server("\(name) rejected") }
             _mutations.append(Call(name: name, args: args))
             return nil

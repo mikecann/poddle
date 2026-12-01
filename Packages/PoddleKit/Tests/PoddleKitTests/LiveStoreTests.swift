@@ -94,6 +94,66 @@ private func makeStore(_ fake: FakeTransport, _ disk: LiveDisk, clock: TickingCl
         await store.stop()
     }
 
+    @Test func aServerHiccupIsRetriedNotParked() async throws {
+        let fake = FakeTransport()
+        fake.serverErrorsNext = 2
+        let disk = tempDisk()
+        defer { disk.erase() }
+        let store = makeStore(fake, disk)
+        _ = await store.snapshots()
+        try await store.send(.setArchived(episodeId: "ep1", true))
+        try await store.send(.setStarred(episodeId: "ep2", true))
+        #expect(await eventually { await store.pendingEntries.isEmpty })
+        // Both went through, in order, and nothing was parked (or silently reverted).
+        #expect(fake.mutations.map(\.name) == ["episodes:setArchivedState", "episodes:setStarredState"])
+        #expect(await store.failedEntries.isEmpty)
+        await store.stop()
+    }
+
+    @Test func anEntryThisBuildCantReadDoesntCostTheOthers() async throws {
+        let fake = FakeTransport()
+        fake.online = false
+        let disk = tempDisk()
+        defer { disk.erase() }
+        let first = makeStore(fake, disk)
+        _ = await first.snapshots()
+        try await first.send(.setStarred(episodeId: "ep1", true))
+        try await first.send(.setPlayed(episodeId: "ep2", true))
+        await first.stop()
+
+        // Another build's entry, with an action this one doesn't know, between the two.
+        guard case var .object(file) = try JSONValue.decode(Data(contentsOf: disk.outboxURL)),
+              case var .array(pending)? = file["pending"], case var .object(odd)? = pending.first else {
+            Issue.record("no outbox"); return
+        }
+        odd["id"] = .string(UUID().uuidString)
+        odd["mutation"] = ["shareEpisode": ["episodeId": "ep9"]]
+        pending.insert(.object(odd), at: 1)
+        file["pending"] = .array(pending)
+        try Data(JSONValue.object(file).jsonString.utf8).write(to: disk.outboxURL)
+        #expect(disk.loadOutbox().pending.count == 2)
+
+        let second = makeStore(fake, disk)
+        _ = await second.snapshots()
+        try await second.send(.setStarred(episodeId: "ep3", true))
+        fake.online = true
+        #expect(await eventually { fake.mutations.count == 3 })
+        #expect(fake.mutations.map { $0.args["episodeId"] } == ["ep1", "ep2", "ep3"])
+        // The one it couldn't read is still in the file for a build that can.
+        #expect(String(decoding: try Data(contentsOf: disk.outboxURL), as: UTF8.self).contains("shareEpisode"))
+        await second.stop()
+    }
+
+    @Test func anOutboxFileThatWontParseIsMovedAsideNotOverwritten() async throws {
+        let disk = tempDisk()
+        defer { disk.erase() }
+        try FileManager.default.createDirectory(at: disk.directory, withIntermediateDirectories: true)
+        try Data("{\"pending\": [".utf8).write(to: disk.outboxURL)
+        #expect(disk.loadOutbox().pending.isEmpty)
+        let names = try FileManager.default.contentsOfDirectory(atPath: disk.directory.path())
+        #expect(names.contains { $0.hasPrefix("outbox-unreadable-") })
+    }
+
     @Test func privateSubscribeUsesTheNewPodcastId() async throws {
         let fake = FakeTransport()
         let disk = tempDisk()

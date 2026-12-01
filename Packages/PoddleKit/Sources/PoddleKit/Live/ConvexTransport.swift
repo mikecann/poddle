@@ -23,7 +23,9 @@ public enum TransportError: Error, Sendable, Hashable, LocalizedError {
     /// Not signed in, or the session has run out (`unauthenticated`), or an admin token was
     /// refused (`unauthorized` / `unconfigured`). Retried once a session is back.
     case unauthorized(String)
-    /// The function threw. Retrying the same call won't help.
+    /// The function threw. Usually retrying the same call won't help, but Convex's own hiccups (a
+    /// write conflict that ran out of retries, a restart) arrive this way too, so the outbox tries a
+    /// few more times before it gives up on an action.
     case server(String)
     /// The function said no on purpose (a `ConvexError`), with a message written for people,
     /// such as "Couldn't reach feeds.example.com". Prod hides every other error's text, so
@@ -43,6 +45,8 @@ public enum TransportError: Error, Sendable, Hashable, LocalizedError {
 
     /// The server's own words for why it said no, when it gave some.
     public var userMessage: String? { if case let .refused(_, m) = self { m } else { nil } }
+
+    public var isServerError: Bool { if case .server = self { true } else { false } }
 
     public var isRetryable: Bool {
         switch self {

@@ -643,10 +643,15 @@ public actor LiveStore: PoddleDataSource {
         Task { await self.drain() }
     }
 
+    /// A function that threw is tried this many more times before its action is parked in `failed`:
+    /// it may have been Convex having a moment. Memory only, so a relaunch starts the count again.
+    static let serverRetries = 8
+
     private func drain() async {
         let gen = generation
         defer { if gen == generation { draining = false } }
         var delay = timing.retry
+        var serverErrors = 0
         while let head = outbox.pending.first, gen == generation, !Task.isCancelled {
             var entry = head
             do {
@@ -665,14 +670,17 @@ public actor LiveStore: PoddleDataSource {
                 }
                 finishHead(entry, failed: false)
                 delay = timing.retry
+                serverErrors = 0
                 if lastError != nil { lastError = nil; publishStatus() }
-            } catch let error as TransportError where !error.isRetryable {
+            } catch let error as TransportError where !error.isRetryable && !(error.isServerError && serverErrors < Self.serverRetries) {
                 guard gen == generation else { return }
                 entry.error = error.errorDescription
                 finishHead(entry, failed: true)
                 note(error)
+                serverErrors = 0
             } catch {
                 guard gen == generation else { return }
+                if (error as? TransportError)?.isServerError == true { serverErrors += 1 }
                 entry.attempts += 1
                 updateHead(entry)
                 note(error)

@@ -55,9 +55,10 @@ public final class SessionForwarder {
         self.timeZone = timeZone
         self.persistURL = persistURL
         self.retryAfter = retryAfter
+        // One session at a time, so one this build can't read doesn't cost the rest of the listening.
         if let persistURL, let data = try? Data(contentsOf: persistURL),
-           let saved = try? JSONDecoder().decode([String: SessionInput].self, from: data) {
-            pending = saved
+           let saved = try? JSONDecoder().decode([String: JSONValue].self, from: data) {
+            pending = saved.compactMapValues { try? JSONDecoder().decode(SessionInput.self, from: Data($0.jsonString.utf8)) }
         }
     }
 

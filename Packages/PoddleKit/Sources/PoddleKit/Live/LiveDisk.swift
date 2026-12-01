@@ -51,7 +51,38 @@ public struct LiveCache: Codable, Sendable, Hashable {
 public struct OutboxFile: Codable, Sendable, Hashable {
     public var pending: [OutboxEntry] = []
     public var failed: [OutboxEntry] = []
+    /// Entries this build can't read (written by another build, newer or older), kept as they were
+    /// so no save drops them. A build that can read them puts them back in the queue.
+    public var unreadable: [JSONValue]?
     public init(pending: [OutboxEntry] = [], failed: [OutboxEntry] = []) { self.pending = pending; self.failed = failed }
+
+    /// One entry at a time, so one this build can't read doesn't cost every other queued action.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        var unread: [JSONValue] = []
+        func entries(_ key: CodingKeys) throws -> [OutboxEntry] {
+            try (c.decodeIfPresent([Lenient].self, forKey: key) ?? []).compactMap { slot in
+                if let raw = slot.raw { unread.append(raw) }
+                return slot.entry
+            }
+        }
+        pending = try entries(.pending)
+        failed = try entries(.failed)
+        var back: [OutboxEntry] = []
+        for slot in try c.decodeIfPresent([Lenient].self, forKey: .unreadable) ?? [] {
+            if let raw = slot.raw { unread.append(raw) } else if let e = slot.entry { back.append(e) }
+        }
+        pending += back
+        unreadable = unread.isEmpty ? nil : unread
+    }
+
+    private struct Lenient: Decodable {
+        var entry: OutboxEntry?
+        var raw: JSONValue?
+        init(from decoder: any Decoder) throws {
+            if let e = try? OutboxEntry(from: decoder) { entry = e } else { raw = try JSONValue(from: decoder) }
+        }
+    }
 }
 
 /// JSON files under Application Support/Poddle/<deployment>/<user id>/, so nobody signed in on
@@ -91,7 +122,16 @@ public struct LiveDisk: Sendable {
     var outboxURL: URL { directory.appending(path: "outbox.json") }
 
     public func loadCache() -> LiveCache? { load(LiveCache.self, from: cacheURL) }
-    public func loadOutbox() -> OutboxFile { load(OutboxFile.self, from: outboxURL) ?? OutboxFile() }
+
+    /// The queued actions. A file that's there but can't be read at all is moved aside first, so
+    /// the next save doesn't write an empty outbox over someone's unsent changes.
+    public func loadOutbox() -> OutboxFile {
+        guard let data = try? Data(contentsOf: outboxURL) else { return OutboxFile() }
+        if let file = try? JSONDecoder().decode(OutboxFile.self, from: data) { return file }
+        let aside = directory.appending(path: "outbox-unreadable-\(Int(Date().timeIntervalSince1970)).json")
+        try? FileManager.default.moveItem(at: outboxURL, to: aside)
+        return OutboxFile()
+    }
 
     public func save(_ cache: LiveCache) throws { try write(cache, to: cacheURL) }
     public func save(_ outbox: OutboxFile) throws { try write(outbox, to: outboxURL) }
