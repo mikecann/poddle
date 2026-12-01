@@ -51,27 +51,29 @@ describe("played, starred, archived", () => {
 describe("mark all played", () => {
   test("leaves an episode that arrived after the tap alone", async () => {
     const T0 = BASE + 30 * 86_400_000;
+    const HOUR = 3_600_000;
     vi.useFakeTimers();
     vi.setSystemTime(T0);
     try {
       const t = setup();
       const { podcastId, episodeIds: [old1, old2] } = await seedShow(t, 2);
-      // The listener taps "Mark all played" at T0; seconds later the poller lands a new episode and
-      // queues it at the system's time (10 minutes back), before the batches have run.
-      vi.setSystemTime(T0 + 2000);
+      // Offline on a flight, the listener taps "Mark all played" at T0. An hour later the show
+      // publishes and the poller queues the new episode; the phone lands two hours after that.
+      vi.setSystemTime(T0 + HOUR);
       const fresh = await t.run((ctx) =>
         ctx.db.insert("episodes", {
           podcastId,
           title: "Fresh",
           guid: "fresh",
-          pubDate: T0 + 2000,
+          pubDate: T0 + HOUR,
           transcripts: [],
           isGhost: false,
-          firstSeenAt: T0 + 2000,
-          updatedAt: T0 + 2000,
+          firstSeenAt: T0 + HOUR,
+          updatedAt: T0 + HOUR,
         }),
       );
-      await t.mutation(api.queue.add, { episodeId: fresh, position: "bottom", at: T0 + 2000 - 10 * 60_000 });
+      await t.mutation(api.queue.add, { episodeId: fresh, position: "bottom", at: T0 + HOUR - 10 * 60_000 });
+      vi.setSystemTime(T0 + 3 * HOUR);
       await t.mutation(api.podcasts.markAllPlayed, { podcastId, at: T0 });
       await drain(t);
 

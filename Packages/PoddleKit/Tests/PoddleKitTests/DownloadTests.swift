@@ -251,6 +251,8 @@ private let sydney: Calendar = {
 
         let again = makeManager(net)
         #expect(again.localFile(for: "ep1") != nil)
+        // The newer build's record has its file on disk, so it reads as downloaded.
+        #expect(again.localFile(for: "ep2") != nil)
         again.setLoudness(-20, for: "ep1")
         #expect(makeManager(net).localFile(for: "ep1") != nil)
     }

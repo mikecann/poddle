@@ -37,10 +37,12 @@ extension DownloadRecord {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         episodeId = try c.decode(String.self, forKey: .episodeId)
         remoteURL = try c.decode(String.self, forKey: .remoteURL)
-        state = try c.decode(State.self, forKey: .state)
         bytesWritten = try c.decodeIfPresent(Int64.self, forKey: .bytesWritten) ?? 0
         bytesExpected = try c.decodeIfPresent(Int64.self, forKey: .bytesExpected) ?? 0
         fileName = try c.decodeIfPresent(String.self, forKey: .fileName)
+        // A state from another build: a file that's there counts as downloaded (a missing one is
+        // dropped at load), anything else as failed, so it can be tried again.
+        state = (try? c.decode(State.self, forKey: .state)) ?? (fileName != nil ? .done : .failed)
         taskAllowsMobile = try c.decodeIfPresent(Bool.self, forKey: .taskAllowsMobile) ?? false
         oneOffMobile = try c.decodeIfPresent(Bool.self, forKey: .oneOffMobile) ?? false
         isAuto = try c.decodeIfPresent(Bool.self, forKey: .isAuto) ?? false
@@ -451,7 +453,13 @@ public final class DownloadManager {
             Task { @MainActor in
                 guard let self else { return }
                 for (id, boxed) in pairs {
-                    if self.records[id]?.state == .downloading { self.tasks[id] = boxed.task } else { boxed.task.cancel() }
+                    if self.records[id]?.state == .downloading {
+                        self.tasks[id] = boxed.task
+                    } else {
+                        // Deliberate, so its cancellation isn't taken as a failure of the record.
+                        self.cancelled.insert(boxed.task.taskIdentifier)
+                        boxed.task.cancel()
+                    }
                 }
                 // Lost ones go back in line, so they don't push past the cap.
                 for (id, r) in self.records where r.state == .downloading && self.tasks[id] == nil {

@@ -678,6 +678,7 @@ public actor LiveStore: PoddleDataSource {
                 finishHead(entry, failed: true)
                 note(error)
                 serverErrors = 0
+                delay = timing.retry
             } catch {
                 guard gen == generation else { return }
                 if (error as? TransportError)?.isServerError == true { serverErrors += 1 }

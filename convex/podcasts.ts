@@ -13,7 +13,7 @@ import { globalSettingsDoc, overridesOf, podcastSettingsDoc, resolvedSettingsFor
 import { findByEnclosure, findByGuid, findByTitleDate, FUTURE_SLACK } from "./lib/ingest";
 import { episodeRows } from "./lib/rows";
 import { queueItemFor, queueTombstone } from "./lib/queue";
-import { clientAt, logEvent, setInbox, setPlayed, stateFor, systemAt } from "./lib/state";
+import { CLIENT_CLOCK_SLACK_MS, clientAt, logEvent, setInbox, setPlayed, stateFor, systemAt } from "./lib/state";
 import { vEpisodeRow, vPodcastDoc } from "./lib/validators";
 
 // Library: subscriptions, past shows, a show's page. Shows are shared; whether
@@ -335,10 +335,11 @@ export const markAllPlayedBatch = internalMutation({
       )
       .paginate({ cursor, numItems: 100 });
     // Bulk marking isn't listening, so it doesn't count towards completion stats. Episodes that
-    // arrived after the tap (an offline phone replaying it, or a fetch during the batches) weren't
-    // on the screen it was tapped on, so they're left alone.
+    // arrived after the tap (an offline phone replaying it hours later) weren't on the screen it was
+    // tapped on, so they're left alone. The slack covers a phone clock running a little slow.
     for (const episode of page.page) {
-      if (episode.firstSeenAt <= at) await setPlayed(ctx, episode, true, at, { countCompletion: false });
+      if (episode.firstSeenAt > at + CLIENT_CLOCK_SLACK_MS) continue;
+      await setPlayed(ctx, episode, true, at, { countCompletion: false });
     }
     if (!page.isDone) {
       await ctx.scheduler.runAfter(0, internal.podcasts.markAllPlayedBatch, {
