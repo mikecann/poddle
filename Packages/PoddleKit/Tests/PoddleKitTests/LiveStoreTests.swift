@@ -465,6 +465,26 @@ private actor Titles {
         for _ in 0..<300 where passes() < 1 + LiveStore.syncTables.count { try await Task.sleep(for: .milliseconds(10)) }
         #expect(passes() == 1 + LiveStore.syncTables.count, "the follow-up pass ran in the cancelled caller's task")
     }
+
+    /// A pull to refresh waits out a pass that's running, and is cancelled meanwhile (you left the
+    /// page). Its sleep threw at once, so it spun until that pass ended and then ran its own pass
+    /// in the cancelled task, which failed. Now the running pass goes again for it.
+    @Test func aCancelledSyncNowHandsItsPassToTheOneRunning() async throws {
+        let fake = FakeTransport()
+        fake.queryDelay = .milliseconds(20)
+        let disk = tempDisk()
+        defer { disk.erase() }
+        let store = makeStore(fake, disk)
+        let passes = { fake.queries.filter { $0.name == "sync:changes" }.count }
+        let inFlight = Task { await store.catchUp() }
+        while passes() == 0 { await Task.yield() }
+        let waiting = Task { await store.syncNow() }
+        waiting.cancel()
+        await waiting.value
+        await inFlight.value
+        for _ in 0..<300 where passes() < 2 * LiveStore.syncTables.count { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(passes() == 2 * LiveStore.syncTables.count, "the cancelled wait's pass never ran")
+    }
 }
 
 

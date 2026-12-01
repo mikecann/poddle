@@ -440,7 +440,10 @@ public actor LiveStore: PoddleDataSource {
         guard gen == generation else { return }
         syncing = false
         // In a task of its own: this caller's (a pull to refresh) may have been cancelled.
-        if syncAgain { Task { await self.catchUp() } }
+        if syncAgain {
+            syncAgain = false
+            Task { await self.catchUp() }
+        }
     }
 
     private func catchUpPass(_ gen: Int) async {
@@ -479,7 +482,12 @@ public actor LiveStore: PoddleDataSource {
     /// running, which `catchUp` would skip, then runs a fresh one. Whatever was on the server
     /// before the call is in the cache when it returns.
     public func syncNow() async {
-        while syncing { try? await Task.sleep(for: .milliseconds(50)) }
+        while syncing {
+            // Cancelled (a pull to refresh you left): the sleep would throw straight away and this
+            // would spin. The pass running now goes again instead.
+            if Task.isCancelled { syncAgain = true; return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
         await catchUp()
     }
 

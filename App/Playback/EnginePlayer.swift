@@ -95,12 +95,7 @@ final class EnginePlayer: PoddlePlayer {
         smartSavedBefore = smartSaved
         let resolved = store.resolved(item.podcast.id)
         let saved = item.state.played ? 0 : item.state.position
-        // Saved at the very end, or inside the outro it skips, it would finish the moment it
-        // started. Episodes finished before 1 Dec 2026 kept their end position, so Mark unplayed
-        // then Play ended at once: those start from the top.
-        let length = item.episode.duration ?? 0
-        let atEnd = length > 0 && saved >= length - max(1, resolved.skipOutro.value)
-        let start = position ?? (saved > 1 && !atEnd ? saved : resolved.skipIntro.value)
+        let start = position ?? (saved > 1 ? saved : resolved.skipIntro.value)
         pendingPosition = start
         chapters = store.cachedChapters(episodeId)
         apply(resolved)

@@ -183,8 +183,9 @@ describe("refreshing", () => {
     await t.mutation(api.settings.updatePodcast, { podcastId, patch: { keepLatestDownloaded: 1 }, at: NOW });
     mockFetch({ [FEED]: withNewItems(newItem(5, "Thu, 15 Oct 2099 00:00:00 GMT")) });
     await t.action(api.feedActions.refreshNow, { podcastId });
-    vi.setSystemTime(NOW + 36 * 3_600_000);
-    mockFetch({ [FEED]: withNewItems(newItem(6, "Thu, 16 Oct 2025 12:00:00 GMT"), newItem(5, "Thu, 15 Oct 2099 00:00:00 GMT")) });
+    // Half a day later: a cap that let it count as up to a day ahead still ranked it first.
+    vi.setSystemTime(NOW + 12 * 3_600_000);
+    mockFetch({ [FEED]: withNewItems(newItem(6, "Wed, 15 Oct 2025 12:00:00 GMT"), newItem(5, "Thu, 15 Oct 2099 00:00:00 GMT")) });
     await t.action(api.feedActions.refreshNow, { podcastId });
     const titles = await queueTitles(t);
     expect(titles, "the future-dated item kept the newest slot and the real new episode came straight out").toContain("Episode 6: Fresh");

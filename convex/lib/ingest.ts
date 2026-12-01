@@ -30,14 +30,18 @@ export const vIncomingEpisode = v.object({
 export type IncomingEpisode = Infer<typeof vIncomingEpisode>;
 
 /**
- * How far ahead of now (or of when it was first seen) an episode's date can count. One item
- * dated in the future (a typo'd year) would otherwise be "the newest episode" until then.
+ * How far past now an item's own date can be and still count as the newest episode (clock and
+ * time zone slop). One dated further out (a typo'd year) would otherwise be "newest" until then.
  */
 export const FUTURE_SLACK = 86_400_000;
 
-/** An episode's date for "which is newest": its pubDate, but never more than a day after it was first seen. */
+/**
+ * An episode's date for "which is newest": its pubDate, but no later than when it was first
+ * seen. A typo'd future year then counts from when it turned up, and doesn't outrank episodes
+ * that come after it.
+ */
 export function datedAt(episode: Pick<Doc<"episodes">, "pubDate" | "firstSeenAt">): number | undefined {
-  return episode.pubDate === undefined ? undefined : Math.min(episode.pubDate, episode.firstSeenAt + FUTURE_SLACK);
+  return episode.pubDate === undefined ? undefined : Math.min(episode.pubDate, episode.firstSeenAt);
 }
 
 /** "initial": first fetch after subscribing; "import": Overcast import, no new-episode rules. */
