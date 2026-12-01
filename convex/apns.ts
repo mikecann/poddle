@@ -170,8 +170,14 @@ async function sendToUser(
       await ctx.runMutation(internal.devices.setTokenEnvironment, { token, environment });
     } else {
       failed++;
-      console.warn(`[apns] BadDeviceToken in both environments for …${token.slice(-6)}`);
-      await ctx.runMutation(internal.devices.dropToken, { token });
+      // Only a dead answer from the other environment too means the token's gone. A timeout,
+      // 5xx or 429 there says nothing about the token, so keep it for the next push.
+      if (r && dead(r)) {
+        console.warn(`[apns] BadDeviceToken in both environments for …${token.slice(-6)}`);
+        await ctx.runMutation(internal.devices.dropToken, { token });
+      } else {
+        console.warn(`[apns] ${r?.status ?? 0} ${r?.reason ?? ""} retrying …${token.slice(-6)} in ${environment}; keeping it`);
+      }
     }
   }
   return { sent, failed };
