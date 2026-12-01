@@ -3,7 +3,7 @@ import { useSignInWithApple } from "@convex-dev/auth/methods/apple/react";
 import { useOauth, type OauthFlowError } from "@convex-dev/auth/methods/oauth/react";
 import { useSignInWithGoogle } from "@convex-dev/auth/methods/google/react";
 import { useMutation } from "convex/react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../../../convex/_generated/api";
 import { testSignInEnabled } from "../lib/convexUrl";
 import { AppleLogo, GoogleLogo } from "./Icons";
@@ -40,13 +40,29 @@ export function SignIn({ returnTo = "/me" }: { returnTo?: string }) {
   const google = useSignInWithGoogle(api.auth);
   const { flowError } = useOauth();
   const [startError, setStartError] = useState<string | null>(null);
+  const [starting, setStarting] = useState<"apple" | "google" | null>(null);
   const message = flowMessage(flowError);
   const redirectTo = new URL(returnTo, window.location.origin).toString();
 
-  const start = async (signIn: typeof apple.signIn) => {
+  // Back from the provider's page can restore this one from the browser's
+  // back/forward cache with a button still busy, so start over.
+  useEffect(() => {
+    const reset = (event: PageTransitionEvent) => {
+      if (event.persisted) setStarting(null);
+    };
+    window.addEventListener("pageshow", reset);
+    return () => window.removeEventListener("pageshow", reset);
+  }, []);
+
+  // Both buttons stay busy from the click until the page leaves for the
+  // provider, so a slow start can't be pressed twice or look like nothing happened.
+  const start = async (provider: "apple" | "google", signIn: typeof apple.signIn) => {
     setStartError(null);
-    const result = await signIn({ redirectTo });
-    if (result.status === "error") setStartError("Couldn't start signing in. Check your connection and try again.");
+    setStarting(provider);
+    const result = await signIn({ redirectTo }).catch(() => null);
+    if (result?.status === "redirect") return;
+    setStarting(null);
+    setStartError("Couldn't start signing in. Check your connection and try again.");
   };
 
   return (
@@ -57,11 +73,11 @@ export function SignIn({ returnTo = "/me" }: { returnTo?: string }) {
           <p>{message.body}</p>
         </div>
       )}
-      <button className="btn lg apple" onClick={() => start(apple.signIn)}>
-        <AppleLogo /> Sign in with Apple
+      <button className="btn lg apple" disabled={starting !== null} aria-busy={starting === "apple"} onClick={() => void start("apple", apple.signIn)}>
+        <AppleLogo /> {starting === "apple" ? "Opening Apple…" : "Sign in with Apple"}
       </button>
-      <button className="btn lg google" onClick={() => start(google.signIn)}>
-        <GoogleLogo /> Sign in with Google
+      <button className="btn lg google" disabled={starting !== null} aria-busy={starting === "google"} onClick={() => void start("google", google.signIn)}>
+        <GoogleLogo /> {starting === "google" ? "Opening Google…" : "Sign in with Google"}
       </button>
       {startError && <p className="error">{startError}</p>}
       {testSignInEnabled && <TestSignIn />}
@@ -75,22 +91,27 @@ function TestSignIn() {
   const { setSession } = useAuthActions();
   const [email, setEmail] = useState("mike.cann@gmail.com");
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setError(null);
+    setBusy(true);
     try {
       const result = await signInForTesting({ email });
       await setSession(result.tokens);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   };
   return (
-    <form className="testsignin" onSubmit={submit}>
+    <form className="testsignin" onSubmit={(e) => void submit(e)}>
       <label className="cap" htmlFor="test-email">Test sign-in (dev only)</label>
       <div>
         <input id="test-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-        <button className="btn" type="submit">Sign in</button>
+        <button className="btn" type="submit" disabled={busy}>Sign in</button>
       </div>
       {error && <p className="error">{error}</p>}
     </form>
