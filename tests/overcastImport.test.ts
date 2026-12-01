@@ -463,6 +463,15 @@ describe("the uploaded file", () => {
     ).rejects.toThrow(/expired/);
   });
 
+  test("an upload and pasted text together are refused, so nobody's upload can be deleted unread", async () => {
+    const t = setup();
+    const storageId = await t.run((ctx) => ctx.storage.store(new Blob([fixture("overcast-all-data.opml")])));
+    await expect(
+      t.as("someone-else@example.com").mutation(api.overcastImport.startOvercastImport, { storageId, opml: "x", assumedSpeed: 1 }),
+    ).rejects.toThrow(/storageId or opml/);
+    expect(await t.run(async (ctx) => (await ctx.storage.get(storageId)) !== null)).toBe(true);
+  });
+
   test("a fresh upload imports and is deleted afterwards", async () => {
     const t = setup();
     const storageId = await t.run((ctx) => ctx.storage.store(new Blob([fixture("overcast-all-data.opml")])));

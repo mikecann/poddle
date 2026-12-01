@@ -30,6 +30,8 @@ export const parse = internalAction({
         const blob = await ctx.storage.get(storageId);
         if (!blob) throw new Error("Uploaded file not found");
         text = await blob.text();
+        // Read once, so it goes now rather than after the import (which can take minutes).
+        await ctx.storage.delete(storageId).catch(() => {});
       }
       const parsed = parseOvercastOpml(text ?? "");
       for (const [i, chunk] of chunkFeeds(parsed.feeds).entries()) {

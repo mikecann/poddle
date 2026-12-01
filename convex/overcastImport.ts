@@ -85,7 +85,7 @@ export const startOvercastImport = userMutation({
   },
   returns: v.id("importBatches"),
   handler: async (ctx, { storageId, opml, assumedSpeed }) => {
-    if (!storageId && !opml) throw new Error("Pass storageId or opml");
+    if (!storageId === !opml) throw new Error("Pass storageId or opml");
     if (!(assumedSpeed >= 0.5 && assumedSpeed <= 3)) throw new Error("assumedSpeed must be between 0.5 and 3");
     // The app uploads and starts in one go. An id is all it takes to read a file, so one
     // from longer ago (someone else's that leaked, say) isn't imported into this library.
