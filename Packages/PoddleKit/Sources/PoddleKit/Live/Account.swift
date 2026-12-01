@@ -248,6 +248,9 @@ public final class Account: AuthTokenSource {
                     if self.session?.refreshToken == current.refreshToken { self.clear() }
                     return nil
                 }
+                // Signed out (or someone else signed in) while this was on its way: don't bring
+                // the old session back.
+                guard self.session?.refreshToken == current.refreshToken else { return self.session }
                 next.name = current.name
                 next.email = current.email
                 next.picture = current.picture

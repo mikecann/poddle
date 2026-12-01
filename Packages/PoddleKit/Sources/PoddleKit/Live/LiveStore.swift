@@ -67,6 +67,8 @@ public actor LiveStore: PoddleDataSource {
     private var tasks: [Task<Void, Never>] = []
     private var draining = false
     private var syncing = false
+    /// A catch-up was asked for while one ran; it runs again when that one's done.
+    private var syncAgain = false
     private var emitPending = false
     /// What the listeners were last sent, so a feed re-sending what they already have wakes nothing.
     private var lastEmitted: LibrarySnapshot?
@@ -198,6 +200,7 @@ public actor LiveStore: PoddleDataSource {
         generation += 1
         draining = false
         syncing = false
+        syncAgain = false
         saveNow()
     }
 
@@ -425,10 +428,21 @@ public actor LiveStore: PoddleDataSource {
 
     /// Pages through every synced table changed since the last catch-up and upserts it.
     public func catchUp() async {
-        guard !syncing, userId != nil else { return }
+        guard userId != nil else { return }
+        // Asked for mid-pass (an outbox drain just confirmed something, a pull to refresh): go
+        // again once this pass is done, or what changed meanwhile waits for the 5-minute loop.
+        guard !syncing else { syncAgain = true; return }
         syncing = true
-        defer { syncing = false }
         let gen = generation
+        // A pass from before an account switch mustn't clear the next person's flag.
+        defer { if gen == generation { syncing = false } }
+        repeat {
+            syncAgain = false
+            await catchUpPass(gen)
+        } while syncAgain && gen == generation
+    }
+
+    private func catchUpPass(_ gen: Int) async {
         let transport = transport
         let fresh = cache.syncedAt.map { nowMillis - $0 > Self.tombstoneWindow } ?? true
         let entriesBefore = Set(confirmed.map(\.id))

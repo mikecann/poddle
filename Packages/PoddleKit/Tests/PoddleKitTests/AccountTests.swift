@@ -142,6 +142,21 @@ private let config = LiveConfig(deploymentURL: URL(string: "https://striped-turt
         #expect(!account.isSignedIn)
     }
 
+    /// Signing out while a token refresh was on its way used to save the refreshed session,
+    /// signing the person straight back in.
+    @Test func signingOutDuringARefreshStaysSignedOut() async throws {
+        let server = FakeAuthServer()
+        let store = MemorySessionStore()
+        let account = Account(config: config, store: store, http: server)
+        try await account.signInForTesting(email: nil)
+        let refresh = Task { await account.accessToken(forceRefresh: true) }
+        while !server.calls.contains("auth:refreshSession") { await Task.yield() }
+        await account.signOut()
+        _ = await refresh.value
+        #expect(!account.isSignedIn, "a refresh that landed after signing out signed the person back in")
+        #expect(store.load() == nil)
+    }
+
     @Test func signOutClearsLocallyAndTellsTheServer() async throws {
         let server = FakeAuthServer()
         let store = MemorySessionStore()
