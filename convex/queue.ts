@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { userMutation, userQuery } from "./lib/auth";
 import { addToQueue, clearQueue, moveInQueue, orderedQueue, removeFromQueue } from "./lib/queue";
+import { showCache } from "./lib/library";
 import { episodeRows } from "./lib/rows";
 import { requireEpisode, setInbox } from "./lib/state";
 import { vEpisodeRow, vQueueItemDoc } from "./lib/validators";
@@ -14,11 +15,12 @@ export const upNext = userQuery({
   returns: v.array(v.object({ item: vQueueItemDoc, row: vEpisodeRow })),
   handler: async (ctx) => {
     const items = await orderedQueue(ctx);
+    const show = showCache(ctx);
     const out = [];
     for (const item of items) {
       const episode = await ctx.db.get(item.episodeId);
       if (!episode) continue;
-      const [row] = await episodeRows(ctx, [episode]);
+      const [row] = await episodeRows(ctx, [episode], show);
       if (row) out.push({ item, row });
     }
     return out;

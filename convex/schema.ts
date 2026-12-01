@@ -675,5 +675,7 @@ export default defineSchema({
     key: v.string(),
     json: v.string(),
     fetchedAt: v.number(),
-  }).index("by_key", ["key"]),
+  })
+    .index("by_key", ["key"])
+    .index("by_fetchedAt", ["fetchedAt"]),
 });

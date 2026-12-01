@@ -1,7 +1,7 @@
 import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { userMutation, userQuery, type UserMutationCtx as MutationCtx } from "./lib/auth";
-import { ensureLibraryRow } from "./lib/library";
+import { ensureLibraryRow, showCache } from "./lib/library";
 import { applySessionToRollups, replaceSessionInRollups } from "./lib/rollups";
 import { episodeRows } from "./lib/rows";
 import { userUtcOffset } from "./lib/state";
@@ -112,11 +112,12 @@ export const recent = userQuery({
       if (latest.size >= wanted) break;
       if (!latest.has(s.episodeId)) latest.set(s.episodeId, s.endedAt);
     }
+    const show = showCache(ctx);
     const out = [];
     for (const [episodeId, lastListenedAt] of latest) {
       const episode = await ctx.db.get("episodes", episodeId);
       if (!episode) continue;
-      const [row] = await episodeRows(ctx, [episode]);
+      const [row] = await episodeRows(ctx, [episode], show);
       if (row) out.push({ row, lastListenedAt });
     }
     return out;

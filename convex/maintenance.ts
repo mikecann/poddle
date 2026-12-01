@@ -1,5 +1,6 @@
 import { v } from "convex/values";
-import { internalMutation } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { internalMutation, type MutationCtx } from "./_generated/server";
 import { asUser } from "./lib/auth";
 import { resolvedSettingsFor } from "./lib/settingsDb";
 import { setArchived, systemAt } from "./lib/state";
@@ -45,14 +46,32 @@ export const daily = internalMutation({
       tombstones += old.length;
     }
 
-    const cache = await rawCtx.db.query("directoryCache").take(1000);
-    let cleared = 0;
-    for (const c of cache) {
-      if (now - c.fetchedAt > 2 * DAY) {
-        await rawCtx.db.delete(c._id);
-        cleared++;
-      }
-    }
+    const cleared = await clearStaleDirectoryCache(rawCtx, now);
     return { archived, tombstones, cache: cleared };
   },
 });
+
+/** The rest of a big day's stale search results, a page at a time. */
+export const clearDirectoryCache = internalMutation({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => await clearStaleDirectoryCache(ctx, Date.now()),
+});
+
+const CACHE_TTL = 2 * DAY;
+const CACHE_PAGE = 100;
+
+/**
+ * Deletes cached Apple search answers older than two days, found by age through the index.
+ * Each row holds a whole answer (tens of KB), so reading every row to check its date cost
+ * megabytes a day and would in time outgrow what one mutation may read.
+ */
+async function clearStaleDirectoryCache(ctx: MutationCtx, now: number): Promise<number> {
+  const stale = await ctx.db
+    .query("directoryCache")
+    .withIndex("by_fetchedAt", (q) => q.lt("fetchedAt", now - CACHE_TTL))
+    .take(CACHE_PAGE);
+  for (const c of stale) await ctx.db.delete(c._id);
+  if (stale.length === CACHE_PAGE) await ctx.scheduler.runAfter(0, internal.maintenance.clearDirectoryCache, {});
+  return stale.length;
+}
