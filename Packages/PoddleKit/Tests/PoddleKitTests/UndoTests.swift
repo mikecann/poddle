@@ -49,6 +49,17 @@ import Testing
         #expect(queueIds == before)
     }
 
+    @Test func undoPutsBackWhereThePlayerWasNotTheLastSave() {
+        let id = "ep_hardfork_shop"
+        store.savePosition(id, 600)
+        // Playing: the player is 50 s past the last save it sent.
+        store.livePosition = { $0 == id ? 650 : nil }
+        let point = store.restorePoint([id])
+        store.markPlayed(id)
+        store.restore(point)
+        #expect(store.item(id)?.state.position == 650)
+    }
+
     @Test func markPlayedOnSomethingNotQueuedDoesNotQueueIt() {
         let id = "ep_syntax_911"
         #expect(!store.snapshot.isQueued(id))

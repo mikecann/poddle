@@ -46,6 +46,9 @@ public final class PoddleStore {
 
     @ObservationIgnored public let dataSource: any PoddleDataSource
     @ObservationIgnored public var now: () -> Date = Date.init
+    /// The player's own position for the episode it has loaded (nil for any other), set by the
+    /// player. Undo's restore points read it, since the store's copy is only as new as the last save.
+    @ObservationIgnored public var livePosition: (@MainActor (String) -> Double?)?
     @ObservationIgnored private var outbox: AsyncStream<Mutation>.Continuation?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var derived = Derived()

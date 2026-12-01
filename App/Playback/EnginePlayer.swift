@@ -42,6 +42,13 @@ final class EnginePlayer: PoddlePlayer {
     @ObservationIgnored private var wasPlaying = false
     @ObservationIgnored private var lastSleepTimer: PoddleKit.SleepTimer = .off
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    /// Where the player and the store last agreed on the loaded episode's position (the store's
+    /// value and stamp, and where the engine was): at load, at each save, and when it took another
+    /// device's newer one. This device has moved it ("dirty") while it plays or once the engine has
+    /// left that spot, whoever moved it (the app, the lock screen, AirPods, CarPlay). Only then is a
+    /// save sent: otherwise an iPad holding an old copy would put it over the phone's newer one, with
+    /// a newer stamp, and win. The playing device owns the position until it pauses (api.md).
+    @ObservationIgnored private var synced: (store: Double, stamp: Millis, engine: Double)?
 
     /// Saved to the store this often while playing (it's also saved on pause, seek and episode change).
     /// Each save is a server round trip, so every 5 s kept the phone's radio awake for whole listens;
@@ -71,6 +78,11 @@ final class EnginePlayer: PoddlePlayer {
             }
         })
         syncSettings()
+        // Undo takes the loaded episode's place from here: the store's copy can be a minute old.
+        store.livePosition = { [weak self] id in
+            guard let self, id == self.currentEpisodeId else { return nil }
+            return self.position
+        }
     }
 
     // MARK: - State
@@ -97,6 +109,8 @@ final class EnginePlayer: PoddlePlayer {
         let saved = item.state.played ? 0 : item.state.position
         let start = position ?? (saved > 1 ? saved : resolved.skipIntro.value)
         pendingPosition = start
+        // A start asked for (a share link's time) is this device's own move; the usual one isn't.
+        synced = (item.state.position, item.state.positionUpdatedAt, position == nil ? start : saved)
         chapters = store.cachedChapters(episodeId)
         apply(resolved)
 
@@ -169,6 +183,7 @@ final class EnginePlayer: PoddlePlayer {
         if engine.item == nil {
             playWhenLoaded = true
         } else {
+            if let id = currentEpisodeId { adoptNewerPosition(id) }
             engine.play()
         }
         wasPlaying = true
@@ -192,7 +207,9 @@ final class EnginePlayer: PoddlePlayer {
     }
 
     func seek(to seconds: Double) {
-        let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
+        // While it loads there's no length to trust yet (the feed's is often short of the file's); the
+        // engine clamps once it has the file.
+        let target = max(0, duration > 0 && engine.item != nil ? min(seconds, duration) : seconds)
         guard engine.item == nil else {
             engine.seek(to: target)
             savePosition()
@@ -204,6 +221,7 @@ final class EnginePlayer: PoddlePlayer {
         if let id = currentEpisodeId {
             lastSaveAt = Date()
             store.savePosition(id, target)
+            markSynced(id, engine: target)
         }
     }
 
@@ -306,7 +324,7 @@ final class EnginePlayer: PoddlePlayer {
         // Paused from the lock screen, AirPods or an interruption: save where it stopped.
         if wasPlaying && !engine.isPlaying { savePosition() }
         wasPlaying = engine.isPlaying
-        guard engine.isPlaying else { return }
+        guard engine.isPlaying else { return adoptNewerPosition(id) }
 
         if let item {
             let outro = store.resolved(item.podcast.id).skipOutro.value
@@ -328,9 +346,32 @@ final class EnginePlayer: PoddlePlayer {
     }
 
     private func savePosition() {
-        guard let id = currentEpisodeId, engine.item?.id == id else { return }
+        guard let id = currentEpisodeId, engine.item?.id == id, isDirty else { return }
         lastSaveAt = Date()
-        store.savePosition(id, engine.position)
+        let position = engine.position
+        store.savePosition(id, position)
+        markSynced(id, engine: position)
+    }
+
+    private var isDirty: Bool {
+        guard let synced else { return true }
+        return engine.isPlaying || abs(engine.position - synced.engine) > 0.5
+    }
+
+    private func markSynced(_ id: String, engine position: Double) {
+        let state = store.item(id)?.state
+        synced = (state?.position ?? position, state?.positionUpdatedAt ?? 0, position)
+    }
+
+    /// Paused and not moved here: take a newer position another device saved (or one the server
+    /// had that this device's cache didn't, after a relaunch), so pressing play or switching carries
+    /// on from it rather than putting this device's old copy back.
+    private func adoptNewerPosition(_ id: String) {
+        guard !playWhenLoaded, !engine.isPlaying, engine.item?.id == id, !isDirty, let synced,
+              let state = store.item(id)?.state, !state.played,
+              state.positionUpdatedAt > synced.stamp, abs(state.position - synced.store) > 1 else { return }
+        engine.seek(to: state.position)
+        self.synced = (state.position, state.positionUpdatedAt, engine.position)
     }
 
     /// Keeps the engine on the current show's resolved settings and the global skip settings.

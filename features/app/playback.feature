@@ -28,3 +28,21 @@ Feature: Playback
     Then "Sunrise in A" is played within 30 seconds
     And the mini player shows "Breakfast in C"
     And it's playing
+
+  Scenario: Switching episode doesn't put an old place over another device's newer one
+    Given the listener follows "Evening Echoes" with "Dusk" and "Twilight" in Up Next
+    And they'd stopped "Dusk" at 10 seconds
+    And they've opened Poddle signed in
+    Then the mini player shows "Dusk"
+    When another device stops "Dusk" at 30 seconds
+    And they tap "Twilight" in Up Next
+    Then "Dusk" is saved at about 30 seconds
+
+  Scenario: A paused episode moves to where another device got to
+    Given the listener follows "Evening Echoes" with "Dusk" and "Twilight" in Up Next
+    And they'd stopped "Dusk" at 10 seconds
+    And they've opened Poddle signed in
+    Then the mini player shows "Dusk"
+    When another device stops "Dusk" at 30 seconds
+    And they open Now Playing
+    Then Now Playing shows about 30 seconds

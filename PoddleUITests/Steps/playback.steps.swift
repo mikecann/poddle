@@ -7,7 +7,29 @@ final class PlaybackSteps: StepModule {
             try w.call("setPosition", ["email": w.email, "title": a.string(0), "position": a.int(1)])
         }
 
+        s.when("another device stops {string} at {int} seconds") { w, a in
+            try w.call("setPosition", ["email": w.email, "title": a.string(0), "position": a.int(1)])
+        }
+
         s.when("they tap {string} in Up Next") { w, a in try w.rowTitle(a.string(0)).tap() }
+
+        s.then("{string} is saved at about {int} seconds") { w, a in
+            // Long enough for a wrong save from switching episode to have reached the server.
+            RunLoop.current.run(until: Date().addingTimeInterval(4))
+            let saved = try w.call("episode", ["email": w.email, "title": a.string(0)])["position"] as? Double ?? -1
+            XCTAssertEqual(saved, Double(a.int(1)), accuracy: 1.5, "The server has \(a.string(0)) at \(saved) s")
+        }
+
+        s.then("Now Playing shows about {int} seconds") { w, a in
+            let want = Double(a.int(0))
+            var last = -1.0
+            do {
+                try w.eventually("the position to read about \(Int(want)) s", timeout: 15) {
+                    last = try w.position()
+                    return abs(last - want) <= 1.5
+                }
+            } catch { throw World.Failure("\(error) (it's at \(last) s)") }
+        }
 
         s.when("they press play in the mini player") { w, _ in try w.tap("miniPlayer.playPause") }
 

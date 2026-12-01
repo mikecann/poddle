@@ -15,9 +15,17 @@ extension PoddleStore {
     /// Remembers these episodes' state and the queue order, before changing them.
     public func restorePoint(_ episodeIds: some Sequence<String>) -> RestorePoint {
         RestorePoint(
-            states: Dictionary(episodeIds.map { ($0, snapshot.state($0)) }, uniquingKeysWith: { a, _ in a }),
+            states: Dictionary(episodeIds.map { ($0, liveState($0)) }, uniquingKeysWith: { a, _ in a }),
             queue: snapshot.queue.map(\.episodeId)
         )
+    }
+
+    /// The episode's state, with the player's own position if it's the one loaded: the store's copy
+    /// is only as new as the last save (up to a minute while playing), and Undo would put that back.
+    private func liveState(_ id: String) -> EpisodeState {
+        var state = snapshot.state(id)
+        if let live = livePosition?(id) { state.position = live }
+        return state
     }
 
     /// Every episode of a show (for unsubscribe and "mark all played").

@@ -150,6 +150,10 @@ public final class PlaybackEngine {
         active = nil
         backend = .none
         item = nil
+        // The next episode's load reads these (a skip while it loads clamps to `duration`), so they
+        // mustn't still describe the episode that's gone.
+        duration = 0
+        position = 0
         isPlaying = false
         isBuffering = false
         currentChapterIndex = nil
