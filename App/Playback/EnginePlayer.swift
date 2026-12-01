@@ -109,7 +109,8 @@ final class EnginePlayer: PoddlePlayer {
             let art = await artwork ?? nil
             guard generation == self.loadGeneration else { return }
             self.chapters = loadedChapters
-            self.startEngine(item: item, start: start, chapters: loadedChapters, artwork: art)
+            // A seek or skip while it loaded moved pendingPosition on from `start`.
+            self.startEngine(item: item, start: self.pendingPosition, chapters: loadedChapters, artwork: art)
         }
     }
 
@@ -182,6 +183,7 @@ final class EnginePlayer: PoddlePlayer {
     func unload() {
         pause()
         engine.unload()
+        loadGeneration += 1  // a load still fetching chapters and artwork mustn't start afterwards
         currentEpisodeId = nil
         pendingPosition = 0
         chapters = []
@@ -257,12 +259,18 @@ final class EnginePlayer: PoddlePlayer {
         guard id == currentEpisodeId else { return }
         if !advance { sleepTimer = .off }
         store.markPlayed(id)
+        // Played means back to the start, as marking played does locally. The server still has
+        // the last save near the end (or the end itself, from the pause save in tick), so Mark
+        // unplayed then Play started there and finished at once. And let the finished episode
+        // go before loading the next, or load() saves its end position again.
+        store.savePosition(id, 0)
+        engine.unload()
         let next = store.queue.first { $0.id != id }
         if let next {
             playWhenLoaded = advance && store.global.autoAdvance
             load(next.id, position: nil, smartSaved: 0)
         } else {
-            engine.unload()
+            loadGeneration += 1
             currentEpisodeId = nil
             pendingPosition = 0
             chapters = []
@@ -292,7 +300,12 @@ final class EnginePlayer: PoddlePlayer {
             let outro = store.resolved(item.podcast.id).skipOutro.value
             if outro > 0, duration > outro, position >= duration - outro {
                 engine.pause()
-                finish(id, advance: sleepTimer != .endOfEpisode)
+                // Skipping the outro ends the episode, so an End of episode timer, or an End of
+                // chapter one (the outro is in the last chapter), stops here. Turn off the engine's
+                // copy too, or it stays armed, unseen, for the next episode.
+                let stopsHere = sleepTimer == .endOfEpisode || sleepTimer == .endOfChapter
+                if stopsHere { engine.setSleepTimer(nil) }
+                finish(id, advance: !stopsHere)
                 return
             }
         }

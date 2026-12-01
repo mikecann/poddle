@@ -166,6 +166,10 @@ public final class PlaybackEngine {
             }
         }
         pausedAt = nil
+        // Playing again by hand settles any interruption still open (one that never ended).
+        resumeAfterInterruption = false
+        // pause() ticked the sleep timer last; the time paused since mustn't count.
+        sleepTimer.resume(now: clock.now)
         session.activate()
         active.volume = 1
         active.play()
@@ -333,7 +337,9 @@ public final class PlaybackEngine {
             segmentContinuation.yield(checkpoint)
         }
 
-        let endOfEpisodeTimer = sleepTimer.mode == .endOfEpisode
+        // At the episode's end an "end of chapter" timer is in the last chapter, so it stops here
+        // too, rather than fading out and then autoplaying the next episode still armed.
+        let endOfEpisodeTimer = sleepTimer.mode == .endOfEpisode || sleepTimer.mode == .endOfChapter
         switch sleepTimer.evaluate(now: clock.now, context: sleepContext) {
         case .inactive:
             break
@@ -426,14 +432,16 @@ public final class PlaybackEngine {
     private func handleSessionEvent(_ event: AudioSessionController.Event) {
         switch event {
         case .interruptionBegan:
-            if isPlaying {
-                resumeAfterInterruption = true
-                pause()
-            }
+            // iOS doesn't always send "ended" (another app can take the session for good), so
+            // each interruption decides afresh: resume after it only if it stopped playback.
+            resumeAfterInterruption = isPlaying
+            if isPlaying { pause() }
         case .interruptionEnded(let shouldResume):
             if shouldResume && resumeAfterInterruption { play() }
             resumeAfterInterruption = false
         case .outputLost:
+            // Headphones gone mid-call: don't carry on out of the speaker when the call ends.
+            resumeAfterInterruption = false
             pause()
         case .routeChanged(let newRoute):
             guard newRoute != route else { return }

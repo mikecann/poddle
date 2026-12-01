@@ -505,7 +505,9 @@ public final class PoddleStore {
         if let cached = chapterCache[episodeId] { return cached }
         guard let ep = episode(episodeId) else { return [] }
         let chapters = await dataSource.chapters(for: ep)
-        chapterCache[episodeId] = chapters
+        // Now Playing gives the fetch 2 s and then cancels it: that's not "no chapters", so
+        // try again next time rather than keep an empty list all session.
+        if !Task.isCancelled { chapterCache[episodeId] = chapters }
         return chapters
     }
 

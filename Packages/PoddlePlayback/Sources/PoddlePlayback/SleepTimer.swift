@@ -56,6 +56,11 @@ public struct SleepTimer: Sendable {
         if case .minutes(let m) = mode { minutesRemaining = m * 60 }
     }
 
+    /// Playback starts again: a minute timer counts on from now, not from when it paused.
+    public mutating func resume(now: Double) {
+        lastTick = now
+    }
+
     /// Shake to extend. A running minute timer goes back to its full length; a timer that stopped
     /// playback in the last 30 s starts again. Returns true if playback should resume.
     @discardableResult

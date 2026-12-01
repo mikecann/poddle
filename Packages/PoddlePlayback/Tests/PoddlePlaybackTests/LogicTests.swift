@@ -31,6 +31,23 @@ struct SleepTimerTests {
         #expect(timer.evaluate(now: clock.now, context: context()) == .inactive)
     }
 
+    /// The engine stops ticking while paused, so the timer never sees a paused evaluate; the
+    /// first tick after playing again used to take the whole pause off the time left.
+    @Test func aPauseWithNoTicksDoesntCountOnceResumed() {
+        let clock = ManualPlaybackClock()
+        var timer = SleepTimer()
+        timer.set(.minutes(30), now: clock.now)
+        clock.advance(by: 15 * 60)
+        _ = timer.evaluate(now: clock.now, context: context())  // pause() ticks once, still playing
+        clock.advance(by: 20 * 60)  // a 20 minute call, no ticks
+        timer.resume(now: clock.now)  // play()
+        clock.advance(by: 1)
+        guard case .running(let remaining, _) = timer.evaluate(now: clock.now, context: context()) else {
+            Issue.record("the timer fired straight after resuming: it counted the pause"); return
+        }
+        #expect(abs(remaining - (15 * 60 - 1)) < 1e-9)
+    }
+
     @Test func shakeExtendsRunningTimerAndRestartsAFiredOne() {
         let clock = ManualPlaybackClock()
         var timer = SleepTimer()
