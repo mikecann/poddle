@@ -443,3 +443,32 @@ describe("Overcast import, when things go wrong", () => {
     ]);
   });
 });
+
+describe("the uploaded file", () => {
+  test("a failed import's upload is deleted, so nobody can import it later", async () => {
+    const t = setup();
+    const storageId = await t.run((ctx) => ctx.storage.store(new Blob(["not an opml file"])));
+    const batchId = await t.mutation(api.overcastImport.startOvercastImport, { storageId, assumedSpeed: 1 });
+    await drain(t);
+    expect((await t.query(api.overcastImport.getImport, { batchId }))?.status).toBe("failed");
+    expect(await t.run(async (ctx) => (await ctx.storage.get(storageId)) === null)).toBe(true);
+  });
+
+  test("an upload from more than an hour ago isn't imported", async () => {
+    const t = setup();
+    const storageId = await t.run((ctx) => ctx.storage.store(new Blob([fixture("overcast-all-data.opml")])));
+    vi.setSystemTime(NOW + 61 * 60_000);
+    await expect(
+      t.as("someone-else@example.com").mutation(api.overcastImport.startOvercastImport, { storageId, assumedSpeed: 1 }),
+    ).rejects.toThrow(/expired/);
+  });
+
+  test("a fresh upload imports and is deleted afterwards", async () => {
+    const t = setup();
+    const storageId = await t.run((ctx) => ctx.storage.store(new Blob([fixture("overcast-all-data.opml")])));
+    const batchId = await t.mutation(api.overcastImport.startOvercastImport, { storageId, assumedSpeed: 1 });
+    await drain(t);
+    expect((await t.query(api.overcastImport.getImport, { batchId }))?.status).toBe("done");
+    expect(await t.run(async (ctx) => (await ctx.storage.get(storageId)) === null)).toBe(true);
+  });
+});

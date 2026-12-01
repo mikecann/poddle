@@ -43,6 +43,9 @@ import { asMutationCtx, importBatch, importShow, machines, type MachineCtx } fro
 /** Another fetch of the feed is running: try again this much later. */
 const BUSY_RETRY_MS = 30_000;
 
+/** How long after uploading the file the import has to start. */
+export const UPLOAD_MAX_AGE_MS = 60 * 60_000;
+
 /** Upload URL for the OPML file (POST the file, then pass the storageId). */
 export const generateUploadUrl = userMutation({
   args: {},
@@ -84,6 +87,12 @@ export const startOvercastImport = userMutation({
   handler: async (ctx, { storageId, opml, assumedSpeed }) => {
     if (!storageId && !opml) throw new Error("Pass storageId or opml");
     if (!(assumedSpeed >= 0.5 && assumedSpeed <= 3)) throw new Error("assumedSpeed must be between 0.5 and 3");
+    // The app uploads and starts in one go. An id is all it takes to read a file, so one
+    // from longer ago (someone else's that leaked, say) isn't imported into this library.
+    if (storageId) {
+      const file = await ctx.db.system.get("_storage", storageId);
+      if (!file || Date.now() - file._creationTime > UPLOAD_MAX_AGE_MS) throw new Error("That upload has expired. Choose the file again.");
+    }
     // The batch is born by importBatch's START, a server event, so through an internal mutation.
     const batchId: Id<"importBatches"> = await ctx.runMutation(internal.overcastImport.createBatch, { userId: ctx.userId, storageId, opml, assumedSpeed });
     return batchId;

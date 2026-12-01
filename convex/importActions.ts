@@ -56,9 +56,12 @@ export const parse = internalAction({
         playlists: parsed.playlists,
         upNextPlan: upNextPlan(parsed.playlists),
       });
-      if (storageId) await ctx.storage.delete(storageId);
     } catch (e) {
       await ctx.runMutation(internal.overcastImport.failBatch, { batchId, error: (e as Error).message });
+    } finally {
+      // Read or not, the upload isn't needed again (a failed import starts over from a new
+      // one), and it holds someone's whole listening history.
+      if (storageId) await ctx.storage.delete(storageId).catch(() => {});
     }
     return null;
   },
