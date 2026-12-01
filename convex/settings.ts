@@ -13,6 +13,7 @@ import {
 import { trimInheritingShows, trimShowAfterChange } from "./lib/keepLatest";
 import { ensureLibraryRow } from "./lib/library";
 import { globalSettingsDoc, overridesOf, podcastSettingsDoc } from "./lib/settingsDb";
+import { clientAt } from "./lib/state";
 
 // Your global defaults plus your per-show overrides (spec §2.5). Writes are
 // last-writer-wins per field on the client time `at`.
@@ -64,7 +65,8 @@ function lwwPatch(patch: Record<string, unknown>, fieldTimes: Record<string, num
 export const updateGlobal = userMutation({
   args: { patch: globalSettingsPatch, at: v.number() },
   returns: v.array(v.string()),
-  handler: async (ctx, { patch, at }) => {
+  handler: async (ctx, { patch, at: sent }) => {
+    const at = clientAt(sent);
     const existing = await globalSettingsDoc(ctx);
     const { values, times, applied } = lwwPatch(patch, existing?.fieldTimes ?? {}, at);
     const now = Date.now();
@@ -81,7 +83,8 @@ export const updateGlobal = userMutation({
 export const updatePodcast = userMutation({
   args: { podcastId: v.id("podcasts"), patch: podcastSettingsPatch, at: v.number() },
   returns: v.array(v.string()),
-  handler: async (ctx, { podcastId, patch, at }) => {
+  handler: async (ctx, { podcastId, patch, at: sent }) => {
+    const at = clientAt(sent);
     const existing = await podcastSettingsDoc(ctx, podcastId);
     const { values, times, applied } = lwwPatch(patch, existing?.fieldTimes ?? {}, at);
     const now = Date.now();

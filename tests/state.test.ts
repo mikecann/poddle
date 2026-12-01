@@ -1,7 +1,7 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
-import { setup, type T } from "./helpers";
+import { drain, setup, type T } from "./helpers";
 import { BASE, seedInbox, seedShow } from "./seed";
 
 const stateOf = async (t: T, episodeId: Id<"episodes">) =>
@@ -45,6 +45,43 @@ describe("played, starred, archived", () => {
     await t.mutation(api.episodes.setPlayedState, { episodeId: ep!, played: true, at: BASE + 3 });
     expect(await t.query(api.episodes.inbox, {})).toHaveLength(0);
     expect(await t.query(api.queue.upNext, {})).toHaveLength(0);
+  });
+});
+
+describe("mark all played", () => {
+  test("leaves an episode that arrived after the tap alone", async () => {
+    const T0 = BASE + 30 * 86_400_000;
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    try {
+      const t = setup();
+      const { podcastId, episodeIds: [old1, old2] } = await seedShow(t, 2);
+      // The listener taps "Mark all played" at T0; seconds later the poller lands a new episode and
+      // queues it at the system's time (10 minutes back), before the batches have run.
+      vi.setSystemTime(T0 + 2000);
+      const fresh = await t.run((ctx) =>
+        ctx.db.insert("episodes", {
+          podcastId,
+          title: "Fresh",
+          guid: "fresh",
+          pubDate: T0 + 2000,
+          transcripts: [],
+          isGhost: false,
+          firstSeenAt: T0 + 2000,
+          updatedAt: T0 + 2000,
+        }),
+      );
+      await t.mutation(api.queue.add, { episodeId: fresh, position: "bottom", at: T0 + 2000 - 10 * 60_000 });
+      await t.mutation(api.podcasts.markAllPlayed, { podcastId, at: T0 });
+      await drain(t);
+
+      expect((await stateOf(t, old1!)).played).toBe(true);
+      expect((await stateOf(t, old2!)).played).toBe(true);
+      expect((await t.query(api.episodes.get, { episodeId: fresh }))!.row.state?.played ?? false).toBe(false);
+      expect((await t.query(api.queue.upNext, {})).map((r) => r.item.episodeId)).toEqual([fresh]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

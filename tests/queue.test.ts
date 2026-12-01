@@ -47,6 +47,17 @@ describe("Up Next", () => {
     expect(await order(t, names)).toEqual(["D", "C", "B"]);
   });
 
+  test("a drag to the bottom still lands there when the item it was dropped under has gone", async () => {
+    const { t, names, A, B, C, D } = await fixture();
+    for (const [i, id] of [A, B, C, D].entries()) {
+      await t.mutation(api.queue.add, { episodeId: id, position: "bottom", at: at(i) });
+    }
+    // The phone drags B below D (the end of the list); the iPad finished D first.
+    await t.mutation(api.queue.remove, { episodeId: D, at: at(10) });
+    expect(await t.mutation(api.queue.move, { episodeId: B, afterEpisodeId: D, beforeEpisodeId: null, at: at(11) })).toBe(true);
+    expect(await order(t, names)).toEqual(["A", "C", "B"]);
+  });
+
   test("two devices moving different items after the same neighbour both survive", async () => {
     const { t, names, A, B, C, D, E } = await fixture();
     for (const [i, id] of [A, B, C, D, E].entries()) {

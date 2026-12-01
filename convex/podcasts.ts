@@ -13,7 +13,7 @@ import { globalSettingsDoc, overridesOf, podcastSettingsDoc, resolvedSettingsFor
 import { findByEnclosure, findByGuid, findByTitleDate, FUTURE_SLACK } from "./lib/ingest";
 import { episodeRows } from "./lib/rows";
 import { queueItemFor, queueTombstone } from "./lib/queue";
-import { logEvent, setInbox, setPlayed, stateFor, systemAt } from "./lib/state";
+import { clientAt, logEvent, setInbox, setPlayed, stateFor, systemAt } from "./lib/state";
 import { vEpisodeRow, vPodcastDoc } from "./lib/validators";
 
 // Library: subscriptions, past shows, a show's page. Shows are shared; whether
@@ -234,7 +234,8 @@ export const subscribe = userMutation({
     appleId: v.optional(v.number()),
   },
   returns: v.id("podcasts"),
-  handler: async (ctx, { at, ...input }) => {
+  handler: async (ctx, { at: sent, ...input }) => {
+    const at = clientAt(sent);
     const podcast = await getOrCreatePodcast(ctx, input);
     if (input.appleId && !podcast.appleId) await ctx.db.patch(podcast._id, { appleId: input.appleId });
     const firstTime = (await subscriptionFor(ctx, podcast._id))?.subscribedAt === undefined;
@@ -276,7 +277,8 @@ async function ruleNewestEpisode(ctx: UserMutationCtx, podcastId: Id<"podcasts">
 export const unsubscribe = userMutation({
   args: { podcastId: v.id("podcasts"), at: v.number() },
   returns: v.boolean(),
-  handler: async (ctx, { podcastId, at }) => {
+  handler: async (ctx, { podcastId, at: sent }) => {
+    const at = clientAt(sent);
     const podcast = await ctx.db.get(podcastId);
     if (!podcast) return false;
     const changed = await setSubscribed(ctx, podcast, false, at);
@@ -310,7 +312,7 @@ export const markAllPlayed = userMutation({
   args: { podcastId: v.id("podcasts"), at: v.number(), beforePubDate: v.optional(v.number()) },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await ctx.scheduler.runAfter(0, internal.podcasts.markAllPlayedBatch, { ...args, userId: ctx.userId, cursor: null });
+    await ctx.scheduler.runAfter(0, internal.podcasts.markAllPlayedBatch, { ...args, at: clientAt(args.at), userId: ctx.userId, cursor: null });
     return null;
   },
 });
@@ -332,8 +334,12 @@ export const markAllPlayedBatch = internalMutation({
         beforePubDate === undefined ? q.eq("podcastId", podcastId) : q.eq("podcastId", podcastId).lt("pubDate", beforePubDate),
       )
       .paginate({ cursor, numItems: 100 });
-    // Bulk marking isn't listening, so it doesn't count towards completion stats.
-    for (const episode of page.page) await setPlayed(ctx, episode, true, at, { countCompletion: false });
+    // Bulk marking isn't listening, so it doesn't count towards completion stats. Episodes that
+    // arrived after the tap (an offline phone replaying it, or a fetch during the batches) weren't
+    // on the screen it was tapped on, so they're left alone.
+    for (const episode of page.page) {
+      if (episode.firstSeenAt <= at) await setPlayed(ctx, episode, true, at, { countCompletion: false });
+    }
     if (!page.isDone) {
       await ctx.scheduler.runAfter(0, internal.podcasts.markAllPlayedBatch, {
         userId,

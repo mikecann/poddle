@@ -10,6 +10,7 @@ import { hasSubscribers, subscribersOf } from "./lib/library";
 import { addToQueue } from "./lib/queue";
 import type { NewEpisodeRule } from "./lib/settings";
 import { resolvedSettingsFor } from "./lib/settingsDb";
+import { normalizeFeedUrl } from "./lib/parse";
 import { systemAt } from "./lib/state";
 import { asMutationCtx, feedFetch, machines } from "./machines";
 
@@ -200,12 +201,15 @@ export const updatePodcastMeta = internalMutation({
     for (const [k, val] of Object.entries(meta) as [keyof typeof meta, string | undefined][]) {
       if (val !== undefined && podcast[k] !== val) (patch as Record<string, unknown>)[k] = val;
     }
-    if (newFeedUrl && newFeedUrl !== podcast.feedUrl && /^https?:\/\//.test(newFeedUrl)) {
+    // Stored normalised, as `getOrCreatePodcast` looks shows up, so following again by this
+    // show's own address finds it rather than making a second copy.
+    const movedTo = newFeedUrl && /^https?:\/\//.test(newFeedUrl) ? normalizeFeedUrl(newFeedUrl) : undefined;
+    if (movedTo && movedTo !== podcast.feedUrl) {
       const clash = await ctx.db
         .query("podcasts")
-        .withIndex("by_feedUrl", (q) => q.eq("feedUrl", newFeedUrl))
+        .withIndex("by_feedUrl", (q) => q.eq("feedUrl", movedTo))
         .first();
-      if (!clash) patch.feedUrl = newFeedUrl;
+      if (!clash) patch.feedUrl = movedTo;
     }
     if (Object.keys(patch).length) await ctx.db.patch("podcasts", podcastId, { ...patch, updatedAt: Date.now() });
     return null;

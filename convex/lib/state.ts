@@ -18,6 +18,15 @@ import { localDay, zoneOffsetMinutes } from "./statsMath";
 export const SYSTEM_CLOCK_SLACK_MS = 10 * 60_000;
 export const systemAt = (now = Date.now()) => now - SYSTEM_CLOCK_SLACK_MS;
 
+/**
+ * How far ahead of the server a client's `at` may be. A device whose clock is set wrong (a year
+ * ahead, by hand or after booting with no network time) would otherwise stamp changes that beat
+ * every other device's, and its own once the clock is fixed, for as long as the clock was off.
+ * Clamped, not refused: a refusal would park the change in the app's outbox for good.
+ */
+export const CLIENT_CLOCK_SLACK_MS = 60_000;
+export const clientAt = (at: number, now = Date.now()) => Math.min(at, now + CLIENT_CLOCK_SLACK_MS);
+
 export async function stateFor(ctx: UserQueryCtx, episodeId: Id<"episodes">) {
   return await ctx.db
     .query("episodeStates")

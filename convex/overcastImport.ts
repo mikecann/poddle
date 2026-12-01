@@ -224,8 +224,9 @@ export const stageFeeds = machines.internalMutation({
       if (feed.overcastId !== undefined && podcast.overcastId === undefined) {
         await ctx.db.patch("podcasts", podcast._id, { overcastId: feed.overcastId });
       }
-      // LWW on Overcast's added date, so anything changed in Poddle since wins.
-      const at = feed.addedAt ?? 1;
+      // LWW on Overcast's added date, so anything changed in Poddle since wins. Never later than
+      // the import itself: a date in the future would beat every change made in Poddle until then.
+      const at = Math.min(feed.addedAt ?? 1, owned.batch.startedAt);
       if (feed.subscribed) {
         await setSubscribed(ctx, podcast, true, at);
         subscribed++;
@@ -743,10 +744,11 @@ async function applyImportedState(
   estimatedDuration: number | undefined,
   deferredStreakDays: Map<string, boolean>,
 ): Promise<{ sessionWall?: number; sessionStart?: number; durationEstimated?: boolean }> {
-  const at = item.userUpdatedAt ?? item.pubDate ?? batch.startedAt;
+  // Never later than the import: a typo'd future pubDate would beat every change made in Poddle until then.
+  const at = Math.min(item.userUpdatedAt ?? item.pubDate ?? batch.startedAt, batch.startedAt);
   if (item.played) await setPlayed(ctx, episode, true, at);
   else if ((item.progress ?? 0) > 0) await setPosition(ctx, episode, item.progress!, at, "overcast-import");
-  if (item.userRecommendedAt) await setStarred(ctx, episode, true, item.userRecommendedAt);
+  if (item.userRecommendedAt) await setStarred(ctx, episode, true, Math.min(item.userRecommendedAt, batch.startedAt));
   if (!item.played && !item.userDeleted && subscribed) {
     await ctx.db.insert("importUpNext", {
       batchId: batch._id,

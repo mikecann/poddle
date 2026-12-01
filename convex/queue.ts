@@ -3,7 +3,7 @@ import { userMutation, userQuery } from "./lib/auth";
 import { addToQueue, clearQueue, moveInQueue, orderedQueue, removeFromQueue } from "./lib/queue";
 import { showCache } from "./lib/library";
 import { episodeRows } from "./lib/rows";
-import { requireEpisode, setInbox } from "./lib/state";
+import { clientAt, requireEpisode, setInbox } from "./lib/state";
 import { vEpisodeRow, vQueueItemDoc } from "./lib/validators";
 
 // Up Next. The first item is what's playing. Order keys are computed here, not
@@ -39,7 +39,8 @@ export const add = userMutation({
     at: v.number(),
   },
   returns: v.boolean(),
-  handler: async (ctx, { episodeId, position, at }) => {
+  handler: async (ctx, { episodeId, position, at: sent }) => {
+    const at = clientAt(sent);
     const episode = await requireEpisode(ctx, episodeId);
     const added = await addToQueue(ctx, episode, position, at, "manual");
     if (added) await setInbox(ctx, episode, false, at);
@@ -51,7 +52,8 @@ export const add = userMutation({
 export const playNow = userMutation({
   args: { episodeId: v.id("episodes"), at: v.number() },
   returns: v.boolean(),
-  handler: async (ctx, { episodeId, at }) => {
+  handler: async (ctx, { episodeId, at: sent }) => {
+    const at = clientAt(sent);
     const episode = await requireEpisode(ctx, episodeId);
     const added = await addToQueue(ctx, episode, "top", at, "manual");
     if (added) await setInbox(ctx, episode, false, at);
@@ -72,19 +74,19 @@ export const move = userMutation({
   },
   returns: v.boolean(),
   handler: async (ctx, { episodeId, afterEpisodeId, beforeEpisodeId, at }) => {
-    return await moveInQueue(ctx, episodeId, afterEpisodeId, beforeEpisodeId, at);
+    return await moveInQueue(ctx, episodeId, afterEpisodeId, beforeEpisodeId, clientAt(at));
   },
 });
 
 export const remove = userMutation({
   args: { episodeId: v.id("episodes"), at: v.number() },
   returns: v.boolean(),
-  handler: async (ctx, { episodeId, at }) => await removeFromQueue(ctx, episodeId, at),
+  handler: async (ctx, { episodeId, at }) => await removeFromQueue(ctx, episodeId, clientAt(at)),
 });
 
 /** Clear Up Next. Only removes items added or moved at or before `at`. */
 export const clear = userMutation({
   args: { at: v.number() },
   returns: v.number(),
-  handler: async (ctx, { at }) => await clearQueue(ctx, at),
+  handler: async (ctx, { at }) => await clearQueue(ctx, clientAt(at)),
 });

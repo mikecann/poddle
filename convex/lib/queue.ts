@@ -141,6 +141,9 @@ export async function moveInQueue(
       const prev = await itemBefore(ctx, before.orderKey, item._id);
       orderKey = keyBetween(prev?.orderKey ?? null, before.orderKey);
     }
+  } else if (beforeEpisodeId === null) {
+    // Dragged to the end of the list, and the item it was dropped under has gone since: still the end.
+    orderKey = await keyFor(ctx, "bottom", item._id);
   }
   if (!orderKey) return false;
   await ctx.db.patch(item._id, { orderKey, orderUpdatedAt: at, updatedAt: Date.now() });

@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { userMutation, userQuery } from "./lib/auth";
 import { episodeRows } from "./lib/rows";
-import { requireEpisode, setArchived, setPlayed, setPosition, setStarred } from "./lib/state";
+import { clientAt, requireEpisode, setArchived, setPlayed, setPosition, setStarred } from "./lib/state";
 import { vEpisodeRow } from "./lib/validators";
 
 // Episodes and per-episode user state. All writes are last-writer-wins on the
@@ -86,7 +86,7 @@ export const updatePosition = userMutation({
   returns: v.boolean(),
   handler: async (ctx, a) => {
     const episode = await requireEpisode(ctx, a.episodeId);
-    return await setPosition(ctx, episode, a.position, a.positionUpdatedAt, a.deviceId);
+    return await setPosition(ctx, episode, a.position, clientAt(a.positionUpdatedAt), a.deviceId);
   },
 });
 
@@ -95,7 +95,7 @@ export const setPlayedState = userMutation({
   args: { episodeId: v.id("episodes"), played: v.boolean(), at: v.number() },
   returns: v.boolean(),
   handler: async (ctx, { episodeId, played, at }) => {
-    return await setPlayed(ctx, await requireEpisode(ctx, episodeId), played, at);
+    return await setPlayed(ctx, await requireEpisode(ctx, episodeId), played, clientAt(at));
   },
 });
 
@@ -103,7 +103,7 @@ export const setStarredState = userMutation({
   args: { episodeId: v.id("episodes"), starred: v.boolean(), at: v.number() },
   returns: v.boolean(),
   handler: async (ctx, { episodeId, starred, at }) => {
-    return await setStarred(ctx, await requireEpisode(ctx, episodeId), starred, at);
+    return await setStarred(ctx, await requireEpisode(ctx, episodeId), starred, clientAt(at));
   },
 });
 
@@ -112,7 +112,7 @@ export const setArchivedState = userMutation({
   args: { episodeId: v.id("episodes"), archived: v.boolean(), at: v.number() },
   returns: v.boolean(),
   handler: async (ctx, { episodeId, archived, at }) => {
-    return await setArchived(ctx, await requireEpisode(ctx, episodeId), archived, at);
+    return await setArchived(ctx, await requireEpisode(ctx, episodeId), archived, clientAt(at));
   },
 });
 
@@ -131,7 +131,7 @@ export const archiveAllOlder = userMutation({
       const e = await ctx.db.get(s.episodeId);
       if (!e) continue;
       const older = e._id === pivot._id ? !!includeThis : (e.pubDate ?? 0) < (pivot.pubDate ?? 0);
-      if (older && (await setArchived(ctx, e, true, at))) n++;
+      if (older && (await setArchived(ctx, e, true, clientAt(at)))) n++;
     }
     return n;
   },

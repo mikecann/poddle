@@ -41,6 +41,18 @@ afterEach(() => {
 });
 
 describe("subscribing", () => {
+  test("following again by a moved show's own address finds the same show", async () => {
+    const t = setup();
+    const moved = fixture("odd-feed.xml").replace("<channel>", "<channel><itunes:new-feed-url>https://New.Example.com/odd.xml</itunes:new-feed-url>");
+    mockFetch({ [FEED]: moved, "https://new.example.com/odd.xml": moved });
+    const podcastId = await subscribeTo(t);
+    const { podcast } = (await t.query(api.podcasts.get, { podcastId }))!;
+    expect(podcast.feedUrl).toBe("https://new.example.com/odd.xml");
+
+    await t.mutation(api.podcasts.unsubscribe, { podcastId, at: NOW + 1000 });
+    expect(await t.mutation(api.podcasts.subscribe, { feedUrl: podcast.feedUrl, at: NOW + 2000 })).toBe(podcastId);
+  });
+
   test("first fetch creates every episode but only the latest lands in Up Next", async () => {
     const t = setup();
     mockFetch({ [FEED]: { body: fixture("odd-feed.xml"), headers: { etag: '"v1"' } } });
