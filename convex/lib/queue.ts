@@ -26,7 +26,7 @@ export async function orderedQueue(ctx: QueryCtx) {
     .collect();
 }
 
-async function queueTombstone(ctx: QueryCtx, episodeId: Id<"episodes">) {
+export async function queueTombstone(ctx: QueryCtx, episodeId: Id<"episodes">) {
   return await ctx.db
     .query("deletions")
     .withIndex("by_user_table_episode", (q) => q.eq("userId", ctx.userId).eq("table", "queueItems").eq("episodeId", episodeId))

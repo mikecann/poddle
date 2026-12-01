@@ -12,7 +12,8 @@ import { resolveShowSettings, resolveGlobalSettings, showSettingFields } from ".
 import { globalSettingsDoc, overridesOf, podcastSettingsDoc, resolvedSettingsFor } from "./lib/settingsDb";
 import { findByEnclosure, findByGuid, findByTitleDate } from "./lib/ingest";
 import { episodeRows } from "./lib/rows";
-import { logEvent, setInbox, setPlayed, systemAt } from "./lib/state";
+import { queueItemFor, queueTombstone } from "./lib/queue";
+import { logEvent, setInbox, setPlayed, stateFor, systemAt } from "./lib/state";
 import { vEpisodeRow, vPodcastDoc } from "./lib/validators";
 
 // Library: subscriptions, past shows, a show's page. Shows are shared; whether
@@ -245,15 +246,27 @@ export const subscribe = userMutation({
   },
 });
 
+const DAY = 86_400_000;
+
 async function ruleNewestEpisode(ctx: UserMutationCtx, podcastId: Id<"podcasts">) {
+  const now = Date.now();
+  // An item dated in the future (a typo'd year) isn't the newest episode.
   const newest = await ctx.db
     .query("episodes")
-    .withIndex("by_podcast_pubDate", (q) => q.eq("podcastId", podcastId))
+    .withIndex("by_podcast_pubDate", (q) => q.eq("podcastId", podcastId).lte("pubDate", now + DAY))
     .order("desc")
     .first();
   if (!newest || newest.isGhost) return;
+  // Playing or queueing an episode before following makes a library row, so this
+  // can still be the first follow of a show whose newest episode you've already
+  // got: leave it alone if it's queued, played, archived, or taken out of Up Next
+  // since it was last marked unplayed.
+  if (await queueItemFor(ctx, newest._id)) return;
+  const state = await stateFor(ctx, newest._id);
+  if (state?.played || state?.archived) return;
+  const removed = await queueTombstone(ctx, newest._id);
+  if (removed && !(state && state.playedUpdatedAt > removed.deletedAt)) return;
   const settings = await resolvedSettingsFor(ctx, podcastId);
-  const now = Date.now();
   if (await applyNewEpisodeRule(ctx, newest, settings.newEpisodes, now)) {
     await trimToKeepLatest(ctx, podcastId, settings.keepLatestDownloaded, { system: systemAt(now) });
   }

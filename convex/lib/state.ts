@@ -2,7 +2,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import type { UserMutationCtx as MutationCtx, UserQueryCtx } from "./auth";
 import { ensureLibraryRow } from "./library";
-import { removeFromQueue } from "./queue";
+import { queueItemFor, removeFromQueue } from "./queue";
 import { applyCompletion } from "./rollups";
 import { resolveGlobalSettings } from "./settings";
 import { localDay, zoneOffsetMinutes } from "./statsMath";
@@ -124,6 +124,9 @@ export async function setPlayed(
   if (at < state.playedUpdatedAt) return false;
   if (state.played === played) {
     await ctx.db.patch(state._id, { playedUpdatedAt: at });
+    // Finishing an episode you'd already played (playing it again from history)
+    // still takes it out of Up Next, or it comes back on top after it ends.
+    if (played && (await queueItemFor(ctx, episode._id))) await removeFromQueue(ctx, episode._id, at);
     return false;
   }
   if (played) {

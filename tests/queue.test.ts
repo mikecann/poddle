@@ -114,4 +114,130 @@ describe("Up Next", () => {
     expect(await t.mutation(api.queue.clear, { at: at(5) })).toBe(2);
     expect(await order(t, names)).toEqual(["C"]);
   });
+
+  test("finishing an episode you'd already played takes it out of Up Next", async () => {
+    const { t, names, A, B } = await fixture();
+    await t.mutation(api.episodes.setPlayedState, { episodeId: A, played: true, at: at(1) });
+    await t.mutation(api.queue.add, { episodeId: B, position: "bottom", at: at(2) });
+    // Playing it again puts it back on top; the server still has it as played.
+    await t.mutation(api.queue.playNow, { episodeId: A, at: at(3) });
+    expect(await order(t, names)).toEqual(["A", "B"]);
+    // It ends, and the app marks it played again.
+    await t.mutation(api.episodes.setPlayedState, { episodeId: A, played: true, at: at(4) });
+    expect(await order(t, names), "a replayed episode stayed in Up Next after it ended").toEqual(["B"]);
+  });
+
+  test("a stale replay of marking played doesn't take out an episode queued since", async () => {
+    const { t, names, A } = await fixture();
+    await t.mutation(api.episodes.setPlayedState, { episodeId: A, played: true, at: at(1) });
+    await t.mutation(api.queue.add, { episodeId: A, position: "bottom", at: at(3) });
+    await t.mutation(api.episodes.setPlayedState, { episodeId: A, played: true, at: at(2) });
+    expect(await order(t, names)).toEqual(["A"]);
+  });
+});
+
+describe("Following a show you're already listening to", () => {
+  const minutesAgo = (n: number) => Date.now() - n * 60_000;
+
+  /** A show Mike hasn't followed, three episodes, newest last. */
+  async function unfollowedShow(t: T) {
+    return await t.run(async (ctx) => {
+      const podcastId = await ctx.db.insert("podcasts", {
+        feedUrl: "https://feeds.example.com/unfollowed.xml",
+        title: "Unfollowed",
+        isPrivate: false,
+        episodeCount: 3,
+        createdAt: BASE,
+        updatedAt: BASE,
+      });
+      const ids: Id<"episodes">[] = [];
+      for (let i = 0; i < 3; i++) {
+        ids.push(
+          await ctx.db.insert("episodes", {
+            podcastId,
+            title: `U ${i}`,
+            guid: `unfollowed-${i}`,
+            enclosureUrl: `https://cdn.example.com/unfollowed/${i}.mp3`,
+            pubDate: BASE + i * 86_400_000,
+            duration: 3600,
+            transcripts: [],
+            isGhost: false,
+            firstSeenAt: BASE,
+            updatedAt: BASE,
+          }),
+        );
+      }
+      return { podcastId, newest: ids[2]! };
+    });
+  }
+
+  test("leaves the episode you're playing at the top", async () => {
+    const t = setup();
+    const { newest } = await unfollowedShow(t);
+    const { episodeIds } = await seedShow(t, 1, { title: "other" });
+    await t.mutation(api.queue.playNow, { episodeId: newest, at: minutesAgo(20) });
+    await t.mutation(api.queue.add, { episodeId: episodeIds[0]!, position: "bottom", at: minutesAgo(19) });
+    await t.mutation(api.podcasts.subscribe, { feedUrl: "https://feeds.example.com/unfollowed.xml", at: Date.now() });
+    const q = await t.query(api.queue.upNext, {});
+    expect(q.map((r) => r.item.episodeId), "following moved the playing episode down Up Next").toEqual([newest, episodeIds[0]]);
+  });
+
+  test("doesn't put back an episode you've finished", async () => {
+    const t = setup();
+    const { newest } = await unfollowedShow(t);
+    await t.mutation(api.queue.playNow, { episodeId: newest, at: minutesAgo(40) });
+    await t.mutation(api.episodes.setPlayedState, { episodeId: newest, played: true, at: minutesAgo(20) });
+    await t.mutation(api.podcasts.subscribe, { feedUrl: "https://feeds.example.com/unfollowed.xml", at: Date.now() });
+    const q = await t.query(api.queue.upNext, {});
+    expect(q.map((r) => r.item.episodeId), "following re-queued an episode already played").toEqual([]);
+  });
+
+  test("queues an episode you'd marked played and then unplayed again", async () => {
+    const t = setup();
+    const { newest } = await unfollowedShow(t);
+    await t.mutation(api.episodes.setPlayedState, { episodeId: newest, played: true, at: minutesAgo(40) });
+    await t.mutation(api.episodes.setPlayedState, { episodeId: newest, played: false, at: minutesAgo(30) });
+    await t.mutation(api.podcasts.subscribe, { feedUrl: "https://feeds.example.com/unfollowed.xml", at: Date.now() });
+    const q = await t.query(api.queue.upNext, {});
+    expect(q.map((r) => r.item.episodeId), "an old removal undone by marking unplayed still blocked the follow").toEqual([newest]);
+  });
+
+  test("doesn't put back an episode you took out of Up Next", async () => {
+    const t = setup();
+    const { newest } = await unfollowedShow(t);
+    await t.mutation(api.queue.add, { episodeId: newest, position: "bottom", at: minutesAgo(40) });
+    await t.mutation(api.queue.remove, { episodeId: newest, at: minutesAgo(30) });
+    await t.mutation(api.podcasts.subscribe, { feedUrl: "https://feeds.example.com/unfollowed.xml", at: Date.now() });
+    expect(await t.query(api.queue.upNext, {})).toEqual([]);
+  });
+
+  test("queues the real newest episode, not one dated in the future", async () => {
+    const t = setup();
+    const { podcastId, newest } = await unfollowedShow(t);
+    await t.run(async (ctx) => {
+      await ctx.db.insert("episodes", {
+        podcastId,
+        title: "Typo'd year",
+        guid: "unfollowed-typo",
+        enclosureUrl: "https://cdn.example.com/unfollowed/typo.mp3",
+        pubDate: Date.UTC(2099, 0, 1),
+        duration: 3600,
+        transcripts: [],
+        isGhost: false,
+        firstSeenAt: BASE,
+        updatedAt: BASE,
+      });
+    });
+    await t.mutation(api.podcasts.subscribe, { feedUrl: "https://feeds.example.com/unfollowed.xml", at: Date.now() });
+    const q = await t.query(api.queue.upNext, {});
+    expect(q.map((r) => r.item.episodeId)).toEqual([newest]);
+  });
+
+  test("still queues the newest episode on a first follow", async () => {
+    const t = setup();
+    const { newest } = await unfollowedShow(t);
+    await t.mutation(api.podcasts.subscribe, { feedUrl: "https://feeds.example.com/unfollowed.xml", at: Date.now() });
+    const q = await t.query(api.queue.upNext, {});
+    expect(q.map((r) => r.item.episodeId)).toEqual([newest]);
+  });
 });
