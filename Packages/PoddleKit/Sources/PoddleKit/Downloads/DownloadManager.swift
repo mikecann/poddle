@@ -298,6 +298,7 @@ public final class DownloadManager {
             if let name = raw["fileName"]?.string { try? FileManager.default.removeItem(at: directory.appending(path: name)) }
         }
         unreadableRecords = [:]
+        loadDegraded = false
         try? FileManager.default.removeItem(at: directory.appending(path: ".resume"))
         try? FileManager.default.createDirectory(at: directory.appending(path: ".resume"), withIntermediateDirectories: true)
         records = [:]
@@ -466,8 +467,15 @@ public final class DownloadManager {
                 for (id, boxed) in pairs {
                     if self.records[id]?.state == .downloading {
                         self.tasks[id] = boxed.task
-                    } else if self.loadDegraded && self.records[id] == nil {
-                        continue  // maybe a record this build couldn't read: let it finish
+                    } else if self.loadDegraded, self.records[id] == nil, let url = boxed.task.originalRequest?.url {
+                        // Maybe a record this build couldn't read: take it on rather than cancel it.
+                        self.records[id] = DownloadRecord(
+                            episodeId: id, remoteURL: url.absoluteString, state: .downloading,
+                            taskAllowsMobile: boxed.task.originalRequest?.allowsExpensiveNetworkAccess ?? false,
+                            oneOffMobile: false, isAuto: true, requestedAt: self.now())
+                        self.unreadableRecords[id] = nil
+                        self.tasks[id] = boxed.task
+                        self.saveRecords()
                     } else {
                         // Deliberate, so its cancellation isn't taken as a failure of the record.
                         self.cancelled.insert(boxed.task.taskIdentifier)
@@ -560,6 +568,8 @@ public final class DownloadManager {
                         taskAllowsMobile: false, oneOffMobile: false, isAuto: true, completedAt: now())
                     unreadableRecords[id] = nil
                     saveRecords()
+                    startQueued()
+                    onFileReady?(id, directory.appending(path: fileName))
                 } else {
                     try? FileManager.default.removeItem(at: directory.appending(path: fileName))
                 }
@@ -617,6 +627,12 @@ public final class DownloadManager {
         // One record at a time, so one this build can't read doesn't forget every download. A file
         // that isn't JSON at all is moved aside rather than saved over.
         guard let raw = try? JSONDecoder().decode([String: JSONValue].self, from: data) else {
+            try? FileManager.default.moveItem(at: recordsURL, to: directory.appending(path: "downloads-unreadable-\(Int(Date().timeIntervalSince1970)).json"))
+            loadDegraded = true
+            return
+        }
+        // Not a map of records at all (another build's wrapper): moved aside, not written into.
+        guard raw.isEmpty || raw.values.contains(where: { $0["episodeId"]?.string != nil }) else {
             try? FileManager.default.moveItem(at: recordsURL, to: directory.appending(path: "downloads-unreadable-\(Int(Date().timeIntervalSince1970)).json"))
             loadDegraded = true
             return

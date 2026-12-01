@@ -60,7 +60,9 @@ public final class SessionForwarder {
         self.retryAfter = retryAfter
         // One session at a time, so one this build can't read doesn't cost the rest of the listening.
         if let persistURL, let data = try? Data(contentsOf: persistURL) {
-            if let saved = try? JSONDecoder().decode([String: JSONValue].self, from: data) {
+            // A map of sessions (not another build's wrapper), read one at a time.
+            if let saved = try? JSONDecoder().decode([String: JSONValue].self, from: data),
+               saved.isEmpty || saved.values.contains(where: { $0["sessionId"]?.string != nil }) {
                 for (id, raw) in saved {
                     if let s = try? JSONDecoder().decode(SessionInput.self, from: Data(raw.jsonString.utf8)) { pending[id] = s } else { unreadable[id] = raw }
                 }

@@ -874,14 +874,15 @@ async function requeueOrphans(machineCtx: MachineCtx, ctx: MutationCtx, batchId:
       .query("importItems")
       .withIndex("by_batch_podcast", (q) => q.eq("batchId", batchId).eq("podcastId", podcastId))
       .collect();
-    const dates = staged.map((i) => i.pubDate).filter((d): d is number => d !== undefined);
     const batch = (await ctx.db.get("importBatches", batchId))!;
+    // As stageFeeds: a typo'd future date is no one's newest, and nothing is later than the import.
+    const dates = staged.map((i) => i.pubDate).filter((d): d is number => d !== undefined && d <= batch.startedAt + FUTURE_SLACK);
     const sub = await subscriptionFor(asUser(ctx, batch.userId!), podcastId);
     await queueShow(machineCtx, {
       batchId,
       podcastId,
       ...(dates.length ? { newestExportedAt: Math.max(...dates) } : {}),
-      ...(sub?.subscribedAt !== undefined ? { addedAt: sub.subscribedAt } : {}),
+      ...(sub?.subscribedAt !== undefined ? { addedAt: Math.min(sub.subscribedAt, batch.startedAt) } : {}),
     });
     requeued = true;
     after = item.podcastId;

@@ -387,8 +387,15 @@ final class EnginePlayer: PoddlePlayer {
         guard loaded.id == id, !playWhenLoaded, !engine.isPlaying, !isDirty else { return }
         if engine.duration > 0, state.position > engine.duration {
             // Past the length the engine has (often the feed's, short of the file's), where a seek
-            // would clamp it: start the episode again there instead.
-            try? engine.load(loaded, startAt: state.position)
+            // would clamp it: load it again there, as a launch at that position would.
+            do {
+                try engine.load(loaded, startAt: state.position)
+            } catch {
+                guard let url = store.item(id).flatMap({ URL(string: $0.episode.enclosureURL) }) else { return }
+                var streamed = loaded
+                streamed.source = .remote(url)
+                try? engine.load(streamed, startAt: state.position)
+            }
         } else {
             engine.seek(to: state.position)
         }

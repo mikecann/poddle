@@ -276,6 +276,17 @@ private let sydney: Calendar = {
         #expect(String(decoding: try Data(contentsOf: index), as: UTF8.self).contains("ep3"))
     }
 
+    @Test func anIndexInAShapeThisBuildDoesntKnowIsMovedAsideNotWrittenInto() async throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let index = dir.appending(path: "downloads.json")
+        try Data(#"{"version":2,"records":{"ep1":{"episodeId":"ep1"}}}"#.utf8).write(to: index)
+        let manager = makeManager(ManualNetworkMonitor(.wifi))
+        #expect(manager.records.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: index.path(percentEncoded: false)))
+        let names = try FileManager.default.contentsOfDirectory(atPath: dir.path(percentEncoded: false))
+        #expect(names.contains { $0.hasPrefix("downloads-unreadable-") })
+    }
+
     @Test func aLateFailureDoesntHideAFinishedFile() async throws {
         let manager = makeManager(ManualNetworkMonitor(.wifi))
         _ = manager.request("ep1", url: try sampleFile())

@@ -140,6 +140,14 @@ private actor RecordingSource: PoddleDataSource {
         #expect(String(decoding: try Data(contentsOf: file), as: UTF8.self).contains("other"))
     }
 
+    @Test func aSessionsFileInAShapeThisBuildDoesntKnowIsMovedAside() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "poddle-sessions-\(UUID().uuidString).json")
+        try Data(#"{"version":2,"sessions":[]}"#.utf8).write(to: file)
+        let f = SessionForwarder(dataSource: RecordingSource(), deviceId: "dev1", persistURL: file)
+        #expect(f.pending.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
+    }
+
     @Test func dropsEmptySessions() async {
         let source = RecordingSource()
         let f = SessionForwarder(dataSource: source, deviceId: "dev1")
