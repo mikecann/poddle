@@ -22,26 +22,24 @@ struct UpNextView: View {
                 .plainListRow()
                 .moveDisabled(true)
 
-            ForEach(items) { item in
-                EpisodeRow(item: item, showGrip: true)
-                    .cloudCard()
-                    .padding(.vertical, 4)
-                    .swipeRow(
-                        leading: SwipeEdge(short: .top { actions.moveToTopOfUpNext(item.id) }),
-                        trailing: SwipeEdge(short: .remove { actions.removeFromUpNext(item) }, long: .played { actions.markPlayed(item) })
-                    )
-                    .onTapGesture { actions.playNow(item.id) }
-                    .contextMenu {
-                        actions.menu(for: item, context: .upNext)
-                    } preview: {
-                        ShowNotesPreview(item: item)
-                    }
-                    .padding(.horizontal, 12)
-                    .accessibilityIdentifier("upNext.row.\(item.id)")
-                    .plainListRow()
+            ForEach(rows(items)) { row in
+                switch row {
+                case .review:
+                    ReviewCard()
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 12)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                        .moveDisabled(true)
+                        .plainListRow()
+                case let .episode(item):
+                    episodeRow(item, actions: actions)
+                }
             }
             .onMove { from, to in
-                store.moveQueue(ids: items.map(\.id), from: from, to: to)
+                // The card isn't an episode: move in the queue's own positions.
+                let card = cardIndex(items)
+                let shift = { (i: Int) in card.map { i > $0 ? i - 1 : i } ?? i }
+                store.moveQueue(ids: items.map(\.id), from: IndexSet(from.map(shift)), to: shift(to))
             }
 
             footer(items)
@@ -58,6 +56,7 @@ struct UpNextView: View {
         .contentMargins(.top, 0, for: .scrollContent)
         .accessibilityIdentifier("upNext.list")
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: items.map(\.id))
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: app.reviewPrompt.showsCard)
         #if os(iOS)
         .environment(\.editMode, $editMode)
         #endif
@@ -68,6 +67,47 @@ struct UpNextView: View {
         } message: {
             Text("Whatever's playing stays. You can undo this for a few seconds.")
         }
+    }
+
+    private func episodeRow(_ item: EpisodeItem, actions: EpisodeActions) -> some View {
+        EpisodeRow(item: item, showGrip: true)
+            .cloudCard()
+            .padding(.vertical, 4)
+            .swipeRow(
+                leading: SwipeEdge(short: .top { actions.moveToTopOfUpNext(item.id) }),
+                trailing: SwipeEdge(short: .remove { actions.removeFromUpNext(item) }, long: .played { actions.markPlayed(item) })
+            )
+            .onTapGesture { actions.playNow(item.id) }
+            .contextMenu {
+                actions.menu(for: item, context: .upNext)
+            } preview: {
+                ShowNotesPreview(item: item)
+            }
+            .padding(.horizontal, 12)
+            .accessibilityIdentifier("upNext.row.\(item.id)")
+            .plainListRow()
+    }
+
+    /// Up Next's rows: the episodes, with the review card after the third (or the last).
+    private enum Row: Identifiable {
+        case episode(EpisodeItem)
+        case review
+        var id: String {
+            switch self {
+            case let .episode(item): item.id
+            case .review: "review-card"
+            }
+        }
+    }
+
+    private func cardIndex(_ items: [EpisodeItem]) -> Int? {
+        app.reviewPrompt.showsCard && !items.isEmpty ? min(3, items.count) : nil
+    }
+
+    private func rows(_ items: [EpisodeItem]) -> [Row] {
+        var rows = items.map(Row.episode)
+        if let card = cardIndex(items) { rows.insert(.review, at: card) }
+        return rows
     }
 
     private func header(_ items: [EpisodeItem]) -> some View {

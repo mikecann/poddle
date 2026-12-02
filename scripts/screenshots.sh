@@ -9,6 +9,8 @@
 #   DEVICE="iPad Pro 13-inch (M5)" scripts/screenshots.sh
 #   LIVE=1 scripts/screenshots.sh library  # real data from the Debug deployment, saved as live-*.png
 #                                          # (launch the app once first so the cache is filled)
+#   ARGS="-PoddleReviewCard YES" scripts/screenshots.sh upNext   # extra launch arguments
+#   UDID=<simulator> scripts/screenshots.sh   # a simulator of your own instead of finding one by name
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -26,7 +28,7 @@ SCREENS=("$@")
 [ ${#SCREENS[@]} -eq 0 ] && SCREENS=("${ALL[@]}")
 
 # Find (or make) a simulator for this device and OS.
-UDID=$(xcrun simctl list devices available -j | python3 -c "
+[ -n "${UDID:-}" ] || UDID=$(xcrun simctl list devices available -j | python3 -c "
 import json, sys
 d = json.load(sys.stdin)['devices']
 for runtime, devs in d.items():
@@ -35,7 +37,7 @@ for runtime, devs in d.items():
             if dev['name'] == '$DEVICE':
                 print(dev['udid']); sys.exit()
 ")
-if [ -z "$UDID" ]; then
+if [ -z "${UDID:-}" ]; then
   TYPE=$(xcrun simctl list devicetypes -j | python3 -c "
 import json, sys
 for t in json.load(sys.stdin)['devicetypes']:
@@ -66,7 +68,7 @@ DATA=(-PoddleMock YES)
 if [ -n "${LIVE:-}" ]; then prefix="live-"; DATA=(-PoddleLive YES); fi
 for screen in "${SCREENS[@]}"; do
   xcrun simctl terminate "$UDID" "$BUNDLE" 2>/dev/null || true
-  xcrun simctl launch "$UDID" "$BUNDLE" "${DATA[@]}" -PoddleScreen "$screen" -PoddleAppearance "$APPEARANCE" >/dev/null
+  xcrun simctl launch "$UDID" "$BUNDLE" "${DATA[@]}" -PoddleScreen "$screen" -PoddleAppearance "$APPEARANCE" ${ARGS:-} >/dev/null
   wait=$WAIT
   case "$screen" in importDone) wait=$((WAIT + 5)) ;; esac
   sleep "$wait"

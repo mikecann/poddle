@@ -79,6 +79,8 @@ final class AppModel {
     let undo = UndoCenter()
     /// What Poddle, the companion, is up to.
     let companion = CompanionModel()
+    /// When to ask for an App Store rating, and the Up Next card (ReviewPromptDirector, ReviewCard).
+    let reviewPrompt = ReviewPrompt()
     var showYearInReview = false
     /// Pre-filled search for screenshots.
     var discoverQuery = ""

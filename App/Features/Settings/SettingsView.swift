@@ -13,6 +13,7 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var app
     @Environment(PushCoordinator.self) private var push
     @Environment(Account.self) private var account: Account?
+    @Environment(\.openURL) private var openURL
 
     @State private var confirmingSignOut = false
     @State private var confirmingDelete = false
@@ -181,10 +182,10 @@ struct SettingsView: View {
                     }
                 }
 
-                #if canImport(ChefKit)
-                if !app.isMock {
-                    GroupLabel(text: "Feedback")
-                    GroupCard {
+                GroupLabel(text: "Feedback")
+                GroupCard {
+                    #if canImport(ChefKit)
+                    if !app.isMock {
                         // Chef: send a request (typed, or a screenshot and a voice note) and follow it.
                         // Mike, as its admin, gets the approval queue and the builds in the same sheet.
                         Button { ChefKit.present() } label: {
@@ -196,8 +197,21 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    #endif
+                    // The App Store's write-a-review page. Rating here also retires the Up Next card.
+                    Button {
+                        app.reviewPrompt.send(.wroteReview)
+                        openURL(ReviewPrompt.writeReviewURL)
+                    } label: {
+                        Cell(title: "Rate Poddle", subtitle: "A quick review on the App Store really helps",
+                             icon: "star.fill", iconTint: Palette.tomato) {
+                            Image(systemName: "arrow.up.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.ink3)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.rate")
                 }
-                #endif
 
                 deleteAccountSection
 

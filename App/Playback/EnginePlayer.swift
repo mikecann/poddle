@@ -291,6 +291,8 @@ final class EnginePlayer: PoddlePlayer {
         guard id == currentEpisodeId else { return }
         if !advance { sleepTimer = .off }
         store.markPlayed(id)
+        // Played to the end: a happy moment for the rating prompt, which waits for the foreground.
+        AppServices.current?.app.reviewPrompt.recordHappyMoment()
         // Played means back to the start, as marking played does locally. The server still has
         // the last save near the end (or the end itself, from the pause save in tick), so Mark
         // unplayed then Play started there and finished at once. And let the finished episode

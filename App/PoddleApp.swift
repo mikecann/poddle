@@ -78,6 +78,8 @@ struct PoddleApp: App {
         }
         #if DEBUG
         AudioCheck.run(services)
+        // `-PoddleReviewCard YES`: the Up Next review card shows whatever the rules say (screenshots).
+        if UserDefaults.standard.bool(forKey: "PoddleReviewCard") { app.reviewPrompt.forceCard() }
         #endif
 
         _store = State(initialValue: store)
