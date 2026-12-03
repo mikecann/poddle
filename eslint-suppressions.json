@@ -86,6 +86,9 @@
     },
     "@convex-dev/no-collect-in-query": {
       "count": 1
+    },
+    "mikecann-lint/no-filter-after-take": {
+      "count": 1
     }
   },
   "convex/lib/state.ts": {
@@ -123,6 +126,9 @@
     },
     "@convex-dev/no-collect-in-query": {
       "count": 3
+    },
+    "mikecann-lint/no-filter-after-take": {
+      "count": 1
     }
   },
   "convex/queue.ts": {
@@ -136,6 +142,9 @@
     },
     "machines/no-optional-on-machine-tables": {
       "count": 16
+    },
+    "mikecann-lint/status-on-state-machine": {
+      "count": 1
     }
   },
   "convex/settings.ts": {
@@ -146,6 +155,9 @@
   "convex/stats.ts": {
     "@convex-dev/no-collect-in-query": {
       "count": 6
+    },
+    "mikecann-lint/no-filter-after-take": {
+      "count": 1
     }
   },
   "convex/suggestions.ts": {

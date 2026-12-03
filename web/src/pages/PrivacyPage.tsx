@@ -12,7 +12,6 @@ export function PrivacyPage() {
   return (
     <Layout>
       <article className="prose">
-        <span className="eyebrow">Privacy</span>
         <h1>Poddle's privacy policy</h1>
         <p className="meta">Last updated 3 November 2026</p>
 

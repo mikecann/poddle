@@ -30,7 +30,6 @@ export function MePage() {
     return (
       <Layout>
         <section className="me-signin">
-          <span className="eyebrow">Your listening</span>
           <h1>Sign in to Poddle</h1>
           <p className="lede">Your Up Next, your shows and what you've been listening to, from the same account as the app.</p>
           <SignIn returnTo="/me" />
@@ -65,7 +64,6 @@ function Dashboard() {
     <div className="me">
       <div className="me-head">
         <div>
-          <span className="eyebrow">Your listening</span>
           <h1>{firstName ? `Hey ${firstName}` : "Hey there"}</h1>
           {me?.email && <p className="meta">Signed in as {me.email}</p>}
         </div>

@@ -41,8 +41,10 @@ export function EpisodePage({ id, location }: { id: string; location: Location }
         <div className="ep-hero">
           <Artwork src={art} title={episode.podcast.title} size={200} className="hero-art" />
           <div className="ep-head">
-            <Link to={showPath(episode.podcast._id)} className="eyebrow">{episode.podcast.title}</Link>
             <h1>{episode.title}</h1>
+            <p className="meta author">
+              <Link to={showPath(episode.podcast._id)} className="show-link">{episode.podcast.title}</Link>
+            </p>
             <p className="meta">
               {[date(episode.pubDate), duration(episode.duration), numbering].filter(Boolean).join(" · ")}
             </p>

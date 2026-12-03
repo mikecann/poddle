@@ -57,7 +57,7 @@ Then("the link preview doesn't mention {string}", async ({ request, world }, tit
 
 Then("the page shows {string} from {string}", async ({ page }, title: string, show: string) => {
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
-  await expect(page.locator(".ep-head .eyebrow")).toHaveText(show);
+  await expect(page.locator(".ep-head .show-link")).toHaveText(show);
 });
 
 When("they press play on the page", async ({ page }) => {

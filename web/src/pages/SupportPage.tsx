@@ -10,7 +10,6 @@ export function SupportPage() {
   return (
     <Layout>
       <article className="prose">
-        <span className="eyebrow">Support</span>
         <h1>Help with Poddle</h1>
         <p className="lede">
           A few things people ask. If yours isn't here, email me at{" "}

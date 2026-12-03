@@ -29,7 +29,6 @@ export function ShowPage({ id }: { id: string }) {
         <div className="ep-hero">
           <Artwork src={show.artworkUrl} title={show.title} size={200} className="hero-art" />
           <div className="ep-head">
-            <span className="eyebrow">Podcast</span>
             <h1>{show.title}</h1>
             {show.author && <p className="meta author">{show.author}</p>}
             <p className="meta">
