@@ -13,9 +13,6 @@
     }
   },
   "convex/apns.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 1
-    },
     "mikecann-lint/prefer-kind-discriminant": {
       "count": 2
     }
@@ -49,26 +46,6 @@
   "convex/feeds.ts": {
     "@convex-dev/no-collect-in-query": {
       "count": 1
-    }
-  },
-  "convex/http.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 1
-    }
-  },
-  "convex/lib/allowlist.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 3
-    }
-  },
-  "convex/lib/auth.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 1
-    }
-  },
-  "convex/lib/e2e.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 5
     }
   },
   "convex/lib/identity.ts": {
@@ -114,11 +91,6 @@
   "convex/lib/state.ts": {
     "@convex-dev/explicit-table-ids": {
       "count": 10
-    }
-  },
-  "convex/lib/testSignIn.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 1
     }
   },
   "convex/maintenance.ts": {
@@ -181,11 +153,6 @@
       "count": 11
     }
   },
-  "convex/suggestionsActions.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 1
-    }
-  },
   "convex/sync.ts": {
     "@convex-dev/explicit-table-ids": {
       "count": 1
@@ -208,9 +175,6 @@
     },
     "@convex-dev/no-collect-in-query": {
       "count": 2
-    },
-    "@convex-dev/no-process-env": {
-      "count": 1
     }
   },
   "web/src/pages/EpisodePage.tsx": {

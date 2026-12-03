@@ -28,7 +28,7 @@
     "test:e2e:web": "node scripts/verify-bdd-pairing.mjs && bddgen && PWTEST_CACHE_DIR=e2e/.runtime/playwright-transform-cache playwright test",
     "test:e2e:ios": "node scripts/verify-bdd-pairing.mjs && node scripts/run-e2e-ios.mjs",
     "e2e:world": "node e2e/world/world.mjs --website",
-    "lint": "eslint . --max-warnings 0"
+    "lint": "eslint . --max-warnings 0 --pass-on-unpruned-suppressions"
   },
   "dependencies": {
     "@convex-dev/auth": "^2.0.0-beta.0",
@@ -58,7 +58,7 @@
     "convex-test": "^0.0.63",
     "eslint": "^10.15.0",
     "jsdom": "^29.1.1",
-    "mikecann-lint": "^0.2.0",
+    "mikecann-lint": "^0.6.0",
     "playwright-bdd": "^9.2.1",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
