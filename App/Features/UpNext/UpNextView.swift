@@ -5,7 +5,6 @@ struct UpNextView: View {
     @Environment(PoddleStore.self) private var store
     @Environment(\.player) private var player
     @Environment(AppModel.self) private var app
-    @State private var confirmClear = false
     /// Pull-to-refresh is running: Poddle trots across the top.
     @State private var refreshing = false
     #if os(iOS)
@@ -16,6 +15,7 @@ struct UpNextView: View {
 
     var body: some View {
         let items = items
+        let isManual = store.queueOrder == .manual
         let actions = EpisodeActions(store: store, player: player, app: app)
         List {
             header(items)
@@ -31,11 +31,20 @@ struct UpNextView: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                         .moveDisabled(true)
                         .plainListRow()
+                case .otherShowsDivider:
+                    SectionRule(title: "Other shows · \(store.queueOrder.label)", tint: Palette.ink3)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .padding(.bottom, 4)
+                        .moveDisabled(true)
+                        .accessibilityIdentifier("upNext.otherShowsDivider")
+                        .plainListRow()
                 case let .episode(item):
-                    episodeRow(item, actions: actions)
+                    episodeRow(item, isManual: isManual, actions: actions)
                 }
             }
             .onMove { from, to in
+                guard isManual else { return }
                 // The card isn't an episode: move in the queue's own positions.
                 let card = cardIndex(items)
                 let shift = { (i: Int) in card.map { i > $0 ? i - 1 : i } ?? i }
@@ -59,22 +68,19 @@ struct UpNextView: View {
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: app.reviewPrompt.showsCard)
         #if os(iOS)
         .environment(\.editMode, $editMode)
-        #endif
-        .confirmationDialog("Clear Up Next?", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("Clear \(items.count) episodes", role: .destructive) {
-                withAnimation { actions.clearQueue(keeping: player.currentEpisodeId) }
-            }
-        } message: {
-            Text("Whatever's playing stays. You can undo this for a few seconds.")
+        .onChange(of: store.queueOrder) { _, next in
+            if next != .manual && editMode.isEditing { editMode = .inactive }
         }
+        #endif
     }
 
-    private func episodeRow(_ item: EpisodeItem, actions: EpisodeActions) -> some View {
-        EpisodeRow(item: item, showGrip: true)
+    private func episodeRow(_ item: EpisodeItem, isManual: Bool, actions: EpisodeActions) -> some View {
+        let rank = isManual ? nil : store.priorityRank(for: item.podcast.id)
+        return EpisodeRow(item: item, showGrip: isManual, priorityRank: rank)
             .cloudCard()
             .padding(.vertical, 4)
             .swipeRow(
-                leading: SwipeEdge(short: .top { actions.moveToTopOfUpNext(item.id) }),
+                leading: isManual ? SwipeEdge(short: .top { actions.moveToTopOfUpNext(item.id) }) : .none,
                 trailing: SwipeEdge(short: .remove { actions.removeFromUpNext(item) }, long: .played { actions.markPlayed(item) })
             )
             .onTapGesture { actions.playNow(item.id) }
@@ -84,17 +90,21 @@ struct UpNextView: View {
                 ShowNotesPreview(item: item)
             }
             .padding(.horizontal, 12)
+            .moveDisabled(!isManual)
             .accessibilityIdentifier("upNext.row.\(item.id)")
             .plainListRow()
     }
 
-    /// Up Next's rows: the episodes, with the review card after the third (or the last).
+    /// Up Next's rows: the episodes, an optional divider separating priority shows from other
+    /// shows, and the review card after the third episode (or the last).
     private enum Row: Identifiable {
         case episode(EpisodeItem)
+        case otherShowsDivider
         case review
         var id: String {
             switch self {
             case let .episode(item): item.id
+            case .otherShowsDivider: "other-shows-divider"
             case .review: "review-card"
             }
         }
@@ -105,9 +115,25 @@ struct UpNextView: View {
     }
 
     private func rows(_ items: [EpisodeItem]) -> [Row] {
-        var rows = items.map(Row.episode)
-        if let card = cardIndex(items) { rows.insert(.review, at: card) }
-        return rows
+        let isAuto = store.queueOrder != .manual
+        let hasPriority = isAuto && items.contains { store.priorityRank(for: $0.podcast.id) != nil }
+        let hasOther = isAuto && items.contains { store.priorityRank(for: $0.podcast.id) == nil }
+        let showDivider = hasPriority && hasOther
+        let cardAfter = cardIndex(items)
+
+        var out: [Row] = []
+        var insertedDivider = false
+        for (idx, item) in items.enumerated() {
+            if showDivider && !insertedDivider && store.priorityRank(for: item.podcast.id) == nil {
+                out.append(.otherShowsDivider)
+                insertedDivider = true
+            }
+            out.append(.episode(item))
+            if let cardAfter, idx + 1 == cardAfter {
+                out.append(.review)
+            }
+        }
+        return out
     }
 
     private func header(_ items: [EpisodeItem]) -> some View {
@@ -115,13 +141,8 @@ struct UpNextView: View {
             TopBar {
                 BrandLockup()
             } trailing: {
-                Menu {
-                    Section("Sort the queue once") {
-                        Button { sort(items, by: { $0.remaining < $1.remaining }) } label: { Label("Shortest first", systemImage: "timer") }
-                        Button { sort(items, by: { $0.episode.pubDate > $1.episode.pubDate }) } label: { Label("Newest first", systemImage: "calendar") }
-                        Button { sort(items, by: { $0.episode.pubDate < $1.episode.pubDate }) } label: { Label("Oldest first", systemImage: "calendar.badge.clock") }
-                    }
-                    Button(role: .destructive) { confirmClear = true } label: { Label("Clear queue…", systemImage: "trash") }
+                Button {
+                    app.sheet = .queueOrder
                 } label: {
                     Image(systemName: "arrow.up.arrow.down")
                         .font(.system(size: 17, weight: .bold))
@@ -129,16 +150,17 @@ struct UpNextView: View {
                         .frame(width: 40, height: 40)
                         .raised(Circle())
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .padding(.horizontal, 4)
-                .accessibilityLabel("Sort and clear")
+                .accessibilityLabel("Queue order")
                 .accessibilityIdentifier("upNext.sort")
                 #if os(iOS)
-                TextButton(title: editMode.isEditing ? "Done" : "Edit", bold: editMode.isEditing, pill: true) {
-                    withAnimation { editMode = editMode.isEditing ? .inactive : .active }
+                if store.queueOrder == .manual {
+                    TextButton(title: editMode.isEditing ? "Done" : "Edit", bold: editMode.isEditing, pill: true) {
+                        withAnimation { editMode = editMode.isEditing ? .inactive : .active }
+                    }
+                    .accessibilityIdentifier("upNext.edit")
                 }
-                .accessibilityIdentifier("upNext.edit")
                 #endif
             }
             .frame(height: 52)
@@ -176,12 +198,6 @@ struct UpNextView: View {
             // One element, so the "sits above the mini player" check covers both lines.
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("upNext.end")
-        }
-    }
-
-    private func sort(_ items: [EpisodeItem], by order: (EpisodeItem, EpisodeItem) -> Bool) {
-        withAnimation {
-            for item in items.sorted(by: order) { store.moveToBottom(item.id) }
         }
     }
 }

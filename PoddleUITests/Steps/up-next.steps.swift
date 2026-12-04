@@ -52,5 +52,14 @@ final class UpNextSteps: StepModule {
                 XCTAssertLessThanOrEqual(frame.maxY, mini.minY, "\(what) (\(frame)) is behind the mini player (\(mini))")
             }
         }
+
+        s.when("they set the queue order to {string} and prioritize {string}") { w, a in
+            let mode = ["Newest first": "newestFirst", "Oldest first": "oldestFirst", "Manual": "manual"][a.string(0)]!
+            let showId = try w.podcastId(a.string(1))
+            try w.tap("upNext.sort")
+            try w.tap("queueOrder.mode.\(mode)")
+            try w.tap("queueOrder.add.\(showId)")
+            try w.tap("queueOrder.done")
+        }
     }
 }

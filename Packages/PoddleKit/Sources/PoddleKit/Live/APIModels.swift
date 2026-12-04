@@ -548,6 +548,8 @@ enum SettingsMapping {
         if let v = cellular(o["cellularDownloads"]?.string) { g.cellularDownloads = v }
         if let v = deletePlayed(o["deletePlayedAfterHours"]?.number) { g.deletePlayed = v }
         if let v = o["storageCapBytes"]?.number { g.storageCapGB = (v / gib).rounded() }
+        if let v = o["queueOrder"]?.string.flatMap(QueueOrder.init(rawValue:)) { g.queueOrder = v }
+        if case let .array(a)? = o["priorityPodcastIds"] { g.priorityPodcastIds = a.compactMap(\.string) }
         return g
     }
 
@@ -612,6 +614,8 @@ enum SettingsMapping {
             "cellularDownloads": .string(api(g.cellularDownloads)),
             "deletePlayedAfterHours": .number(api(g.deletePlayed)),
             "storageCapBytes": .number(g.storageCapGB * gib),
+            "queueOrder": .string(g.queueOrder.rawValue),
+            "priorityPodcastIds": .array(g.priorityPodcastIds.map(JSONValue.string)),
         ]
     }
 

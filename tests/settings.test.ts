@@ -87,5 +87,23 @@ describe("settings queries with a stored global row", () => {
     const show = await t.query(api.settings.forPodcast, { podcastId });
     expect(show.resolved.playbackSpeed).toBe(2);
   });
+
+  test("queueOrder and priorityPodcastIds default cleanly and deduplicate on write", async () => {
+    const t = setup();
+    const { podcastId: p1 } = await seedShow(t, 1, { title: "abc" });
+    const { podcastId: p2 } = await seedShow(t, 1, { title: "mike" });
+    expect(await t.query(api.settings.getGlobal, {})).toMatchObject({
+      queueOrder: "manual",
+      priorityPodcastIds: [],
+    });
+    await t.mutation(api.settings.updateGlobal, {
+      at: BASE + 10,
+      patch: { queueOrder: "newestFirst", priorityPodcastIds: [p2, p1, p2] },
+    });
+    expect(await t.query(api.settings.getGlobal, {})).toMatchObject({
+      queueOrder: "newestFirst",
+      priorityPodcastIds: [p2, p1],
+    });
+  });
 });
 

@@ -55,7 +55,14 @@ function lwwPatch(patch: Record<string, unknown>, fieldTimes: Record<string, num
   for (const [k, val] of Object.entries(patch)) {
     if (val === undefined || at < (fieldTimes[k] ?? 0)) continue;
     // null means "use default": store as absent. An old client's `inbox` is stored as what it means.
-    values[k] = val === null ? undefined : k === "newEpisodes" ? effectiveRule(val as NewEpisodeRule) : val;
+    values[k] =
+      val === null
+        ? undefined
+        : k === "newEpisodes"
+          ? effectiveRule(val as NewEpisodeRule)
+          : k === "priorityPodcastIds"
+            ? [...new Set(val as string[])]
+            : val;
     times[k] = at;
   }
   return { values, times, applied: Object.keys(values) };

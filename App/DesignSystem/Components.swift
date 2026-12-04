@@ -40,6 +40,44 @@ struct NewDot: View {
     var body: some View { Circle().fill(Palette.tomato).frame(width: 7, height: 7) }
 }
 
+/// Gold `#1`, `#2` rank pill on Up Next rows when priority ordering is active.
+struct PriorityRankBadge: View {
+    var rank: Int
+    var body: some View {
+        Text("#\(rank)")
+            .font(.rounded(10.5, .heavy))
+            .monospacedDigit()
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 1.5)
+            .foregroundStyle(Palette.goldInk)
+            .background(Palette.goldBg, in: Capsule())
+            .textCase(nil)
+            .accessibilityLabel("Priority \(rank)")
+    }
+}
+
+/// Uppercase section divider with a trailing rule: "PRIORITY SHOWS · 3", "OTHER SHOWS · NEWEST FIRST".
+struct SectionRule: View {
+    var title: String
+    var tint: Color = Palette.ink3
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.rounded(11, .heavy))
+                .tracking(0.8)
+                .textCase(.uppercase)
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Rectangle()
+                .fill(Palette.line)
+                .frame(height: 1)
+                .frame(maxWidth: .infinity)
+        }
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
 /// Only shows when something's off the happy path (Mike, 27 Oct 2026): downloaded shows nothing,
 /// not downloaded is an empty ring, and that ring fills while it downloads.
 struct DownloadGlyph: View {
@@ -322,6 +360,7 @@ struct PoddleSegmented<Value: Hashable>: View {
     var height: CGFloat = 40
     var fontSize: CGFloat = 14
     var pinned: Value? = nil
+    var optionId: ((Value) -> String)? = nil
     @Namespace private var ns
 
     var body: some View {
@@ -351,6 +390,7 @@ struct PoddleSegmented<Value: Hashable>: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityIdentifier(optionId?(value) ?? "")
             }
         }
         .padding(3)

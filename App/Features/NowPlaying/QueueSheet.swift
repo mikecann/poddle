@@ -11,6 +11,7 @@ struct QueueSheet: View {
 
     var body: some View {
         let upNext = store.upNext(excluding: player.currentEpisodeId)
+        let isManual = store.queueOrder == .manual
         let actions = EpisodeActions(store: store, player: player, app: app)
         VStack(spacing: 0) {
             HStack {
@@ -31,14 +32,20 @@ struct QueueSheet: View {
                         .plainListRow()
                 }
                 ForEach(upNext) { item in
+                    let rank = isManual ? nil : store.priorityRank(for: item.podcast.id)
                     HStack(spacing: 12) {
                         ArtworkView(podcast: item.podcast, size: 46, cornerRadius: 12)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.episode.title).font(.text(15.5, .bold)).foregroundStyle(Palette.ink).lineLimit(1)
-                            Text(item.lengthLabel).font(.text(13, .semibold)).foregroundStyle(Palette.ink2)
+                            HStack(spacing: 6) {
+                                if let rank { PriorityRankBadge(rank: rank) }
+                                Text(item.lengthLabel).font(.text(13, .semibold)).foregroundStyle(Palette.ink2)
+                            }
                         }
                         Spacer()
-                        Image(systemName: "line.3.horizontal").foregroundStyle(Palette.ink3)
+                        if isManual {
+                            Image(systemName: "line.3.horizontal").foregroundStyle(Palette.ink3)
+                        }
                     }
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .contentShape(Rectangle())
@@ -47,10 +54,14 @@ struct QueueSheet: View {
                     .onTapGesture { player.play(item.id) }
                     .swipeRow(trailing: SwipeEdge(short: .remove { actions.removeFromUpNext(item) }))
                     .padding(.horizontal, 12)
+                    .moveDisabled(!isManual)
                     .accessibilityIdentifier("queue.row.\(item.id)")
                     .plainListRow()
                 }
-                .onMove { store.moveQueue(ids: upNext.map(\.id), from: $0, to: $1) }
+                .onMove { from, to in
+                    guard isManual else { return }
+                    store.moveQueue(ids: upNext.map(\.id), from: from, to: to)
+                }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)

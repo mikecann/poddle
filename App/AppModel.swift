@@ -51,12 +51,14 @@ enum NowPlayingPage: Hashable, CaseIterable {
 enum SheetRoute: Identifiable, Hashable {
     case showSettings(podcastId: String)
     case queue
+    case queueOrder
     case episode(String)
 
     var id: String {
         switch self {
         case let .showSettings(p): "settings-\(p)"
         case .queue: "queue"
+        case .queueOrder: "queueOrder"
         case let .episode(e): "episode-\(e)"
         }
     }
@@ -154,6 +156,14 @@ final class AppModel {
         let episode = store.episode("ep_syntax_912") != nil ? "ep_syntax_912" : store.queue.first?.id ?? ""
         switch name {
         case "upNext": tab = .upNext
+        case "upNextPriority", "queueOrder":
+            tab = .upNext
+            if isMock {
+                store.setQueueOrder(.newestFirst)
+                store.addPriorityShow("pod_mike")
+                store.addPriorityShow("pod_syntax")
+            }
+            if name == "queueOrder" { sheet = .queueOrder }
         case "library": tab = .library; UserDefaults.standard.set("grid", forKey: "libraryLayout")
         case "libraryList": tab = .library; UserDefaults.standard.set("list", forKey: "libraryLayout")
         case "podcast": tab = .library; paths[.library] = [.podcast(show("pod_syntax"))]

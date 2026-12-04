@@ -253,3 +253,150 @@ describe("Following a show you're already listening to", () => {
     expect(q.map((r) => r.item.episodeId)).toEqual([newest]);
   });
 });
+
+describe("Queue order and priority shows", () => {
+  async function multiShowFixture() {
+    const t = setup();
+    const playingShow = await seedShow(t, 1, { title: "playing" });
+    const news = await seedShow(t, 2, { title: "news" });
+    const tech = await seedShow(t, 2, { title: "tech" });
+    const comedy = await seedShow(t, 2, { title: "comedy" });
+    // Give each episode a distinct pubDate so ordering is unambiguous.
+    const hour = 3_600_000;
+    const dates: [Id<"episodes">, number][] = [
+      [playingShow.episodeIds[0]!, BASE - 10 * hour],
+      [news.episodeIds[0]!, BASE - 8 * hour],
+      [news.episodeIds[1]!, BASE - 1 * hour],
+      [tech.episodeIds[0]!, BASE - 6 * hour],
+      [tech.episodeIds[1]!, BASE - 2 * hour],
+      [comedy.episodeIds[0]!, BASE - 9 * hour],
+      [comedy.episodeIds[1]!, BASE - 3 * hour],
+    ];
+    await t.run(async (ctx) => {
+      for (const [id, pubDate] of dates) await ctx.db.patch(id, { pubDate });
+    });
+    const names = new Map<string, string>([
+      [playingShow.episodeIds[0]!, "playing"],
+      [news.episodeIds[0]!, "news-old"],
+      [news.episodeIds[1]!, "news-new"],
+      [tech.episodeIds[0]!, "tech-old"],
+      [tech.episodeIds[1]!, "tech-new"],
+      [comedy.episodeIds[0]!, "comedy-old"],
+      [comedy.episodeIds[1]!, "comedy-new"],
+    ]);
+    // Queue in a scrambled manual order with "playing" at the head.
+    const initial = [
+      playingShow.episodeIds[0]!,
+      comedy.episodeIds[0]!,
+      tech.episodeIds[0]!,
+      news.episodeIds[0]!,
+      comedy.episodeIds[1]!,
+      tech.episodeIds[1]!,
+      news.episodeIds[1]!,
+    ];
+    for (const [i, id] of initial.entries()) {
+      await t.mutation(api.queue.add, { episodeId: id, position: "bottom", at: at(i + 1) });
+    }
+    return { t, names, news, tech, comedy, playingShow };
+  }
+
+  test("newestFirst and oldestFirst keep the playing head first, put priority shows in rank order, and sort the rest by date", async () => {
+    const { t, names, news, tech } = await multiShowFixture();
+    // Manual keeps the stored orderKey order.
+    expect(await order(t, names)).toEqual([
+      "playing",
+      "comedy-old",
+      "tech-old",
+      "news-old",
+      "comedy-new",
+      "tech-new",
+      "news-new",
+    ]);
+
+    // Newest first with priority shortlist: news #1, tech #2.
+    await t.mutation(api.settings.updateGlobal, {
+      at: at(20),
+      patch: { queueOrder: "newestFirst", priorityPodcastIds: [news.podcastId, tech.podcastId] },
+    });
+    expect(await order(t, names)).toEqual([
+      "playing",
+      "news-new",
+      "news-old",
+      "tech-new",
+      "tech-old",
+      "comedy-new",
+      "comedy-old",
+    ]);
+
+    // Swap priority shortlist to tech #1, news #2 and switch to oldestFirst.
+    await t.mutation(api.settings.updateGlobal, {
+      at: at(21),
+      patch: { queueOrder: "oldestFirst", priorityPodcastIds: [tech.podcastId, news.podcastId] },
+    });
+    expect(await order(t, names)).toEqual([
+      "playing",
+      "tech-old",
+      "tech-new",
+      "news-old",
+      "news-new",
+      "comedy-old",
+      "comedy-new",
+    ]);
+
+    // Clearing priority shows sorts every non-playing episode purely by pubDate.
+    await t.mutation(api.settings.updateGlobal, {
+      at: at(22),
+      patch: { queueOrder: "newestFirst", priorityPodcastIds: [] },
+    });
+    expect(await order(t, names)).toEqual([
+      "playing",
+      "news-new",
+      "tech-new",
+      "comedy-new",
+      "tech-old",
+      "news-old",
+      "comedy-old",
+    ]);
+
+    // Returning to manual restores the stored orderKey order.
+    await t.mutation(api.settings.updateGlobal, {
+      at: at(23),
+      patch: { queueOrder: "manual" },
+    });
+    expect(await order(t, names)).toEqual([
+      "playing",
+      "comedy-old",
+      "tech-old",
+      "news-old",
+      "comedy-new",
+      "tech-new",
+      "news-new",
+    ]);
+  });
+
+  test("unsubscribed shows in priorityPodcastIds don't keep priority status", async () => {
+    const { t, names, news, comedy } = await multiShowFixture();
+    await t.mutation(api.settings.updateGlobal, {
+      at: at(20),
+      patch: { queueOrder: "newestFirst", priorityPodcastIds: [comedy.podcastId, news.podcastId] },
+    });
+    // Mark comedy unsubscribed while leaving one episode queued (as with a single-episode download).
+    const userId = await t.userId();
+    await t.run(async (ctx) => {
+      const sub = await ctx.db
+        .query("subscriptions")
+        .withIndex("by_user_podcast", (q) => q.eq("userId", userId).eq("podcastId", comedy.podcastId))
+        .unique();
+      if (sub) await ctx.db.patch(sub._id, { subscribed: false });
+    });
+    expect(await order(t, names)).toEqual([
+      "playing",
+      "news-new",
+      "news-old",
+      "tech-new",
+      "comedy-new",
+      "tech-old",
+      "comedy-old",
+    ]);
+  });
+});

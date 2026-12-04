@@ -220,6 +220,7 @@ struct SheetHost: View {
         switch route {
         case let .showSettings(podcastId): ShowSettingsSheet(podcastId: podcastId)
         case .queue: QueueSheet()
+        case .queueOrder: QueueOrderSheet()
         case let .episode(id):
             NavigationStack { EpisodeDetailView(episodeId: id, inSheet: true).hidesSystemNavBar() }
                 .poddleSheet(detents: [.large])

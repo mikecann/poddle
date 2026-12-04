@@ -42,3 +42,8 @@ Feature: Up Next
     Given they've also queued every episode of "Priority Pings", "Chapter Chimes" and "Evening Echoes"
     When they scroll to the end of Up Next
     Then "Twilight" and the end of the list sit above the mini player
+
+  Scenario: Sort Up Next by priority shows and newest first
+    When they set the queue order to "Newest first" and prioritize "Evening Echoes"
+    Then Up Next lists "Dusk", "Commute in D" then "Breakfast in C"
+    And Up Next on the server is "Sunrise in A", "Dusk", "Commute in D" and "Breakfast in C"

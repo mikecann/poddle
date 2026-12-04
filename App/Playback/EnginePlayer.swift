@@ -179,7 +179,7 @@ final class EnginePlayer: PoddlePlayer {
 
     func resume() {
         guard currentEpisodeId != nil else {
-            if let next = store.queue.first { play(next.id) }
+            if let next = store.upNext(excluding: nil).first { play(next.id) }
             return
         }
         if engine.item == nil {
@@ -239,7 +239,7 @@ final class EnginePlayer: PoddlePlayer {
     }
 
     func playNextInQueue() {
-        guard let next = store.queue.first(where: { $0.id != currentEpisodeId }) else { return }
+        guard let next = store.upNext(excluding: currentEpisodeId).first else { return }
         play(next.id)
     }
 
@@ -290,6 +290,9 @@ final class EnginePlayer: PoddlePlayer {
     private func finish(_ id: String, advance: Bool) {
         guard id == currentEpisodeId else { return }
         if !advance { sleepTimer = .off }
+        // Pick the next episode before removing `id`, so live queue ordering still treats `id` as
+        // the playing head rather than pinning an arbitrary second `orderKey` item.
+        let next = store.upNext(excluding: id).first
         store.markPlayed(id)
         // Played to the end: a happy moment for the rating prompt, which waits for the foreground.
         AppServices.current?.app.reviewPrompt.recordHappyMoment()
@@ -299,8 +302,8 @@ final class EnginePlayer: PoddlePlayer {
         // go before loading the next, or load() saves its end position again.
         store.savePosition(id, 0)
         engine.unload()
-        let next = store.queue.first { $0.id != id }
         if let next {
+            store.moveToTop(next.id)
             playWhenLoaded = advance && store.global.autoAdvance
             load(next.id, position: nil, smartSaved: 0)
         } else {

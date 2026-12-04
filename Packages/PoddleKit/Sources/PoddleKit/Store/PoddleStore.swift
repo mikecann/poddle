@@ -169,12 +169,60 @@ public final class PoddleStore {
 
     private var queuedIds: Set<String> { Set(snapshot.queue.map(\.episodeId)) }
 
-    /// The whole queue in order. The head is what's playing (or plays next).
-    public var queue: [EpisodeItem] { snapshot.queue.compactMap { item($0.episodeId, isQueued: true) } }
+    /// Subscribed shows on the priority shortlist, in rank order (deduplicated).
+    public var priorityShows: [Podcast] {
+        var seen = Set<String>()
+        return snapshot.global.priorityPodcastIds.compactMap { id in
+            guard seen.insert(id).inserted, let pod = snapshot.podcasts[id], pod.subscribed else { return nil }
+            return pod
+        }
+    }
+
+    /// 1-based rank among subscribed priority shows, or nil if this show isn't prioritized.
+    public func priorityRank(for podcastId: String) -> Int? {
+        priorityShows.firstIndex { $0.id == podcastId }.map { $0 + 1 }
+    }
+
+    public var queueOrder: QueueOrder { snapshot.global.queueOrder }
+
+    private var priorityRankIndex: [String: Int] {
+        Dictionary(uniqueKeysWithValues: priorityShows.enumerated().map { ($0.element.id, $0.offset) })
+    }
+
+    private func sortQueueItems(_ raw: [QueueItem]) -> [EpisodeItem] {
+        let mode = snapshot.global.queueOrder
+        let pairs: [(QueueItem, EpisodeItem)] = raw.compactMap { q in
+            item(q.episodeId, isQueued: true).map { (q, $0) }
+        }
+        guard mode != .manual, pairs.count > 1 else { return pairs.map(\.1) }
+        let ranks = priorityRankIndex
+        return pairs.sorted { a, b in
+            let ra = ranks[a.1.podcast.id] ?? .max
+            let rb = ranks[b.1.podcast.id] ?? .max
+            if ra != rb { return ra < rb }
+            if a.1.episode.pubDate != b.1.episode.pubDate {
+                return mode == .newestFirst ? a.1.episode.pubDate > b.1.episode.pubDate : a.1.episode.pubDate < b.1.episode.pubDate
+            }
+            return a.0.orderKey < b.0.orderKey
+        }.map(\.1)
+    }
+
+    /// The whole queue in play order. The head is what's playing (or plays next).
+    public var queue: [EpisodeItem] {
+        guard snapshot.global.queueOrder != .manual, let first = snapshot.queue.first else {
+            return snapshot.queue.compactMap { item($0.episodeId, isQueued: true) }
+        }
+        let head = item(first.episodeId, isQueued: true).map { [$0] } ?? []
+        return head + sortQueueItems(Array(snapshot.queue.dropFirst()))
+    }
 
     /// The Up Next list: the queue minus whatever's loaded in the player.
     public func upNext(excluding current: String?) -> [EpisodeItem] {
-        queue.filter { $0.id != current }
+        guard snapshot.global.queueOrder != .manual else {
+            return queue.filter { $0.id != current }
+        }
+        let rest = snapshot.queue.filter { $0.episodeId != current }
+        return sortQueueItems(rest)
     }
 
     /// Wall-clock time to get through these at each show's own speed.
@@ -343,6 +391,48 @@ public final class PoddleStore {
         perform(.updateGlobalSettings(g))
     }
 
+    public func setQueueOrder(_ order: QueueOrder) {
+        guard snapshot.global.queueOrder != order else { return }
+        updateGlobal { $0.queueOrder = order }
+    }
+
+    public func addPriorityShow(_ podcastId: String) {
+        updateGlobal { g in
+            if !g.priorityPodcastIds.contains(podcastId) {
+                g.priorityPodcastIds.append(podcastId)
+            }
+        }
+    }
+
+    public func removePriorityShow(_ podcastId: String) {
+        updateGlobal { g in
+            g.priorityPodcastIds.removeAll { $0 == podcastId }
+        }
+    }
+
+    public func togglePriorityShow(_ podcastId: String) {
+        if priorityRank(for: podcastId) != nil { removePriorityShow(podcastId) } else { addPriorityShow(podcastId) }
+    }
+
+    public func movePriorityShows(from source: IndexSet, to destination: Int) {
+        var active = priorityShows.map(\.id)
+        active.moveElements(fromOffsets: source, toOffset: destination)
+        let activeSet = Set(active)
+        let preserved = snapshot.global.priorityPodcastIds.filter { !activeSet.contains($0) }
+        updateGlobal { $0.priorityPodcastIds = active + preserved }
+    }
+
+    public func movePriorityShow(_ podcastId: String, by delta: Int) {
+        var active = priorityShows.map(\.id)
+        guard let i = active.firstIndex(of: podcastId) else { return }
+        let target = min(max(i + delta, 0), active.count - 1)
+        guard target != i else { return }
+        active.swapAt(i, target)
+        let activeSet = Set(active)
+        let preserved = snapshot.global.priorityPodcastIds.filter { !activeSet.contains($0) }
+        updateGlobal { $0.priorityPodcastIds = active + preserved }
+    }
+
     // MARK: - Downloads (device only)
 
     /// Download one episode. Over mobile data in Wi-Fi-only mode this returns `.needsMobilePrompt`
@@ -400,7 +490,8 @@ public final class PoddleStore {
             return .init(episodeId: id, podcastId: ep.podcastId, pubDate: ep.pubDate, played: st.played,
                          archived: st.archived, hasEnclosure: !ep.enclosureURL.isEmpty && !ep.isGhost)
         }
-        let queueIds = snapshot.queue.map(\.episodeId)
+        let headId = playing.flatMap { snapshot.isQueued($0) ? [$0] : nil } ?? []
+        let queueIds = headId + upNext(excluding: playing).map(\.id)
         let subscribed = snapshot.episodes.values.filter { snapshot.podcasts[$0.podcastId]?.subscribed == true }
         let capBytes = Int64(g.storageCapGB * 1_073_741_824)
 

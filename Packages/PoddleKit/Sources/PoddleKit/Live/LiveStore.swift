@@ -805,7 +805,13 @@ public actor LiveStore: PoddleDataSource {
             return [OutboxCall("settings:updatePodcast", ["podcastId": .string(s.podcastId), "patch": .object(patch), "at": at])]
 
         case let .updateGlobalSettings(g):
-            let patch = SettingsMapping.patch(from: SettingsMapping.fields(base.global), to: SettingsMapping.fields(g))
+            // Offline-followed shows have temporary `local-` IDs that the server's `v.id("podcasts")`
+            // validator would reject; filter them out before diffing.
+            var oldGlobal = base.global
+            oldGlobal.priorityPodcastIds = oldGlobal.priorityPodcastIds.filter { !isLocal($0) }
+            var newGlobal = g
+            newGlobal.priorityPodcastIds = newGlobal.priorityPodcastIds.filter { !isLocal($0) }
+            let patch = SettingsMapping.patch(from: SettingsMapping.fields(oldGlobal), to: SettingsMapping.fields(newGlobal))
             guard !patch.isEmpty else { return [] }
             return [OutboxCall("settings:updateGlobal", ["patch": .object(patch), "at": at])]
 

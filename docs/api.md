@@ -220,7 +220,7 @@ The first item is what's playing. Order keys are computed on the server.
 
 | Function | Kind | Args | Returns / behaviour |
 |---|---|---|---|
-| `queue:upNext` | query | – | `[{ item: QueueItem, row: EpisodeRow }]` in play order. |
+| `queue:upNext` | query | – | `[{ item: QueueItem, row: EpisodeRow }]` in play order. In `newestFirst` / `oldestFirst` mode (`globalSettings.queueOrder`), the playing head stays first and everything after it is ordered by `priorityPodcastIds` rank (subscribed shows only) then `pubDate`, with `orderKey` breaking ties. |
 | `queue:add` | mutation | `episodeId`, `position: "top" \| "next" \| "bottom"`, `at` | `Bool` applied. `next` = straight after the first (playing) item. Moves the item if it's already queued. Removes it from the Inbox. |
 | `queue:playNow` | mutation | `episodeId`, `at` | `Bool`. Moves it to the top; the old first item becomes second. |
 | `queue:move` | mutation | `episodeId`, `afterEpisodeId: Id \| null`, `beforeEpisodeId?: Id \| null`, `at` | `Bool`. Places it directly after `afterEpisodeId` (null = top). If that neighbour has left the queue, directly before `beforeEpisodeId`. For a drag, send both neighbours from what the user saw. |
@@ -247,7 +247,7 @@ Per-show fields (each one "use default" or an explicit value):
 | `autoArchiveUnplayedAfterDays` | Int, 0 = never | 0 |
 | `skipChapterTitles` | [String] (case-insensitive substrings) | [] |
 
-Global-only fields: `keepLatest` (Int or `"all"`, `"all"`: the default for every show's `keepLatestDownloaded`), `skipBackSeconds` (15), `skipForwardSeconds` (30), `remoteNextPrevious` (`"skip" \| "chapter"`, `skip`), `autoRewind` (true), `advanceToNext` (true), `upNextAutoDownloadCount` (10), `cellularDownloads` (`"never" \| "ask" \| "always"`, `never`), `deletePlayedAfterHours` (24), `storageCapBytes` (5 GiB), `sleepFadeOut` (true), `shakeToRestartSleep` (true), `timeZone` (IANA, `"Australia/Sydney"`; stats bucket days in this zone when a session has no offset).
+Global-only fields: `keepLatest` (Int or `"all"`, `"all"`: the default for every show's `keepLatestDownloaded`), `queueOrder` (`"manual" \| "newestFirst" \| "oldestFirst"`, `"manual"`), `priorityPodcastIds` (`[Id<"podcasts">]`, `[]`), `skipBackSeconds` (15), `skipForwardSeconds` (30), `remoteNextPrevious` (`"skip" \| "chapter"`, `skip`), `autoRewind` (true), `advanceToNext` (true), `upNextAutoDownloadCount` (10), `cellularDownloads` (`"never" \| "ask" \| "always"`, `never`), `deletePlayedAfterHours` (24), `storageCapBytes` (5 GiB), `sleepFadeOut` (true), `shakeToRestartSleep` (true), `timeZone` (IANA, `"Australia/Sydney"`; stats bucket days in this zone when a session has no offset).
 
 | Function | Kind | Args | Returns / behaviour |
 |---|---|---|---|

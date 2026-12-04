@@ -28,6 +28,20 @@ public enum EpisodeOrder: String, Codable, Sendable, Hashable, CaseIterable {
     public var label: String { self == .newestFirst ? "Newest first" : "Oldest first" }
 }
 
+/// How Up Next stays ordered (decisions.md): dragged by hand, or kept live by priority shows
+/// first and then publication date.
+public enum QueueOrder: String, Codable, Sendable, Hashable, CaseIterable {
+    case manual, newestFirst, oldestFirst
+
+    public var label: String {
+        switch self {
+        case .manual: "Manual"
+        case .newestFirst: "Newest first"
+        case .oldestFirst: "Oldest first"
+        }
+    }
+}
+
 public enum AutoArchive: String, Codable, Sendable, Hashable, CaseIterable {
     case never, afterWeek, afterTwoWeeks, afterMonth
     public var label: String {
@@ -149,6 +163,8 @@ public struct GlobalSettings: Codable, Sendable, Hashable {
     public var cellularDownloads: CellularDownloads
     public var deletePlayed: DeletePlayed
     public var storageCapGB: Double
+    public var queueOrder: QueueOrder
+    public var priorityPodcastIds: [String]
 
     public init(
         speed: Double = 1.0, smartSpeed: Bool = true, voiceBoost: Bool = true, timePitch: TimePitchAlgorithm = .timeDomain,
@@ -157,7 +173,8 @@ public struct GlobalSettings: Codable, Sendable, Hashable {
         autoArchive: AutoArchive = .never, skipBack: Double = 15, skipForward: Double = 30,
         headphoneMapping: HeadphoneMapping = .skip, autoRewind: Bool = true, autoAdvance: Bool = true,
         sleepFadeOut: Bool = true, shakeToRestartSleep: Bool = true, cellularDownloads: CellularDownloads = .wifiOnly,
-        deletePlayed: DeletePlayed = .after24h, storageCapGB: Double = 5
+        deletePlayed: DeletePlayed = .after24h, storageCapGB: Double = 5,
+        queueOrder: QueueOrder = .manual, priorityPodcastIds: [String] = []
     ) {
         self.speed = speed; self.smartSpeed = smartSpeed; self.voiceBoost = voiceBoost; self.timePitch = timePitch
         self.skipIntro = skipIntro; self.skipOutro = skipOutro; self.autoAdd = autoAdd; self.autoDownload = autoDownload
@@ -166,6 +183,36 @@ public struct GlobalSettings: Codable, Sendable, Hashable {
         self.headphoneMapping = headphoneMapping; self.autoRewind = autoRewind; self.autoAdvance = autoAdvance
         self.sleepFadeOut = sleepFadeOut; self.shakeToRestartSleep = shakeToRestartSleep
         self.cellularDownloads = cellularDownloads; self.deletePlayed = deletePlayed; self.storageCapGB = storageCapGB
+        self.queueOrder = queueOrder; self.priorityPodcastIds = priorityPodcastIds
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = GlobalSettings.defaults
+        speed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? d.speed
+        smartSpeed = try c.decodeIfPresent(Bool.self, forKey: .smartSpeed) ?? d.smartSpeed
+        voiceBoost = try c.decodeIfPresent(Bool.self, forKey: .voiceBoost) ?? d.voiceBoost
+        timePitch = try c.decodeIfPresent(TimePitchAlgorithm.self, forKey: .timePitch) ?? d.timePitch
+        skipIntro = try c.decodeIfPresent(Double.self, forKey: .skipIntro) ?? d.skipIntro
+        skipOutro = try c.decodeIfPresent(Double.self, forKey: .skipOutro) ?? d.skipOutro
+        autoAdd = try c.decodeIfPresent(AutoAdd.self, forKey: .autoAdd) ?? d.autoAdd
+        autoDownload = try c.decodeIfPresent(Bool.self, forKey: .autoDownload) ?? d.autoDownload
+        keepLatest = try c.decodeIfPresent(KeepLatest.self, forKey: .keepLatest) ?? d.keepLatest
+        notifications = try c.decodeIfPresent(Bool.self, forKey: .notifications) ?? d.notifications
+        episodeOrder = try c.decodeIfPresent(EpisodeOrder.self, forKey: .episodeOrder) ?? d.episodeOrder
+        autoArchive = try c.decodeIfPresent(AutoArchive.self, forKey: .autoArchive) ?? d.autoArchive
+        skipBack = try c.decodeIfPresent(Double.self, forKey: .skipBack) ?? d.skipBack
+        skipForward = try c.decodeIfPresent(Double.self, forKey: .skipForward) ?? d.skipForward
+        headphoneMapping = try c.decodeIfPresent(HeadphoneMapping.self, forKey: .headphoneMapping) ?? d.headphoneMapping
+        autoRewind = try c.decodeIfPresent(Bool.self, forKey: .autoRewind) ?? d.autoRewind
+        autoAdvance = try c.decodeIfPresent(Bool.self, forKey: .autoAdvance) ?? d.autoAdvance
+        sleepFadeOut = try c.decodeIfPresent(Bool.self, forKey: .sleepFadeOut) ?? d.sleepFadeOut
+        shakeToRestartSleep = try c.decodeIfPresent(Bool.self, forKey: .shakeToRestartSleep) ?? d.shakeToRestartSleep
+        cellularDownloads = try c.decodeIfPresent(CellularDownloads.self, forKey: .cellularDownloads) ?? d.cellularDownloads
+        deletePlayed = try c.decodeIfPresent(DeletePlayed.self, forKey: .deletePlayed) ?? d.deletePlayed
+        storageCapGB = try c.decodeIfPresent(Double.self, forKey: .storageCapGB) ?? d.storageCapGB
+        queueOrder = try c.decodeIfPresent(QueueOrder.self, forKey: .queueOrder) ?? d.queueOrder
+        priorityPodcastIds = try c.decodeIfPresent([String].self, forKey: .priorityPodcastIds) ?? d.priorityPodcastIds
     }
 
     public static let defaults = GlobalSettings()

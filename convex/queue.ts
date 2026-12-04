@@ -1,8 +1,11 @@
 import { v } from "convex/values";
 import { userMutation, userQuery } from "./lib/auth";
 import { addToQueue, clearQueue, moveInQueue, orderedQueue, removeFromQueue } from "./lib/queue";
+import { sortQueueEntries } from "./lib/queueOrder";
 import { showCache } from "./lib/library";
 import { episodeRows } from "./lib/rows";
+import { resolveGlobalSettings } from "./lib/settings";
+import { globalSettingsDoc } from "./lib/settingsDb";
 import { clientAt, requireEpisode, setInbox } from "./lib/state";
 import { vEpisodeRow, vQueueItemDoc } from "./lib/validators";
 
@@ -16,14 +19,22 @@ export const upNext = userQuery({
   handler: async (ctx) => {
     const items = await orderedQueue(ctx);
     const show = showCache(ctx);
-    const out = [];
+    const global = resolveGlobalSettings(await globalSettingsDoc(ctx));
+    const entries = [];
     for (const item of items) {
       const episode = await ctx.db.get(item.episodeId);
       if (!episode) continue;
       const [row] = await episodeRows(ctx, [episode], show);
-      if (row) out.push({ item, row });
+      if (!row) continue;
+      const podcast = await show(item.podcastId);
+      entries.push({
+        item,
+        row,
+        publishedAt: episode.pubDate ?? episode.firstSeenAt ?? 0,
+        subscribed: podcast?.subscribed ?? false,
+      });
     }
-    return out;
+    return sortQueueEntries(entries, global).map(({ item, row }) => ({ item, row }));
   },
 });
 

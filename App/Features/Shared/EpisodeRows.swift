@@ -6,6 +6,7 @@ struct EpisodeRow: View {
     @Environment(PoddleStore.self) private var store
     var item: EpisodeItem
     var showGrip = false
+    var priorityRank: Int? = nil
     var onArtworkTap: (() -> Void)? = nil
 
     var body: some View {
@@ -50,6 +51,7 @@ struct EpisodeRow: View {
                 .font(.rounded(11.5, .heavy)).tracking(0.8).textCase(.uppercase)
                 .foregroundStyle(Palette.ink2)
                 .lineLimit(1)
+            if let priorityRank { PriorityRankBadge(rank: priorityRank) }
             if item.podcast.isPrivate { PrivateBadge() }
         }
     }
@@ -182,8 +184,20 @@ struct EpisodeActions {
         Button { playNow(id) } label: { Label("Play now", systemImage: "play") }
         switch context {
         case .upNext:
-            Button { moveToTopOfUpNext(id) } label: { Label("Move to top", systemImage: "arrow.up.to.line") }
-            Button { store.moveToBottom(id) } label: { Label("Move to bottom", systemImage: "arrow.down.to.line") }
+            if store.queueOrder == .manual {
+                Button { moveToTopOfUpNext(id) } label: { Label("Move to top", systemImage: "arrow.up.to.line") }
+                Button { store.moveToBottom(id) } label: { Label("Move to bottom", systemImage: "arrow.down.to.line") }
+            } else {
+                let isPriority = store.priorityRank(for: item.podcast.id) != nil
+                Button {
+                    withAnimation { store.togglePriorityShow(item.podcast.id) }
+                } label: {
+                    Label(
+                        isPriority ? "Remove show from priority" : "Prioritize \(item.podcast.title)",
+                        systemImage: isPriority ? "star.slash" : "arrow.up.circle"
+                    )
+                }
+            }
             Button { removeFromUpNext(item) } label: { Label("Remove from Up Next", systemImage: "minus.circle") }
         case .podcast, .detail:
             if !item.isQueued {

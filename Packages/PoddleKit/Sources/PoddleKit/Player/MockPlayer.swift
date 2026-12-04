@@ -77,7 +77,7 @@ public final class MockPlayer: PoddlePlayer {
 
     public func resume() {
         guard currentEpisodeId != nil else {
-            if let next = store.queue.first { play(next.id) }
+            if let next = store.upNext(excluding: nil).first { play(next.id) }
             return
         }
         isPlaying = true
@@ -107,7 +107,7 @@ public final class MockPlayer: PoddlePlayer {
     }
 
     public func playNextInQueue() {
-        guard let next = store.queue.first(where: { $0.id != currentEpisodeId }) else { return }
+        guard let next = store.upNext(excluding: currentEpisodeId).first else { return }
         play(next.id)
     }
 
@@ -167,10 +167,12 @@ public final class MockPlayer: PoddlePlayer {
 
     private func finishEpisode() {
         guard let id = currentEpisodeId else { return }
+        let next = store.upNext(excluding: id).first
         store.markPlayed(id)
         let stopHere = sleepTimer == .endOfEpisode
         if stopHere { sleepTimer = .off }
-        if store.global.autoAdvance, !stopHere, let next = store.queue.first(where: { $0.id != id }) {
+        if store.global.autoAdvance, !stopHere, let next {
+            store.moveToTop(next.id)
             load(next.id, position: nil, smartSaved: 0)
             isPlaying = true
         } else {
