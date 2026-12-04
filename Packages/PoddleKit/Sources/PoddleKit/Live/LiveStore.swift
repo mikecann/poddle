@@ -806,7 +806,15 @@ public actor LiveStore: PoddleDataSource {
         case let .setQueueOrder(order):
             return [OutboxCall("settings:updateGlobal", ["patch": ["queueOrder": .string(order.rawValue)], "at": at])]
 
-        case let .setPriorityPodcastIds(ids):
+        case let .addPriorityShow(podcastId):
+            guard !isLocal(podcastId) else { return [] }
+            return [OutboxCall("settings:addPriorityShow", ["podcastId": .string(podcastId), "at": at])]
+
+        case let .removePriorityShow(podcastId):
+            guard !isLocal(podcastId) else { return [] }
+            return [OutboxCall("settings:removePriorityShow", ["podcastId": .string(podcastId), "at": at])]
+
+        case let .reorderPriorityShows(ids):
             let real = ids.filter { !isLocal($0) }
             return [OutboxCall("settings:updateGlobal", ["patch": ["priorityPodcastIds": .array(real.map(JSONValue.string))], "at": at])]
 
@@ -818,13 +826,7 @@ public actor LiveStore: PoddleDataSource {
             return [OutboxCall("settings:updatePodcast", ["podcastId": .string(s.podcastId), "patch": .object(patch), "at": at])]
 
         case let .updateGlobalSettings(g):
-            // Offline-followed shows have temporary `local-` IDs that the server's `v.id("podcasts")`
-            // validator would reject; filter them out before diffing.
-            var oldGlobal = base.global
-            oldGlobal.priorityPodcastIds = oldGlobal.priorityPodcastIds.filter { !isLocal($0) }
-            var newGlobal = g
-            newGlobal.priorityPodcastIds = newGlobal.priorityPodcastIds.filter { !isLocal($0) }
-            let patch = SettingsMapping.patch(from: SettingsMapping.fields(oldGlobal), to: SettingsMapping.fields(newGlobal))
+            let patch = SettingsMapping.patch(from: SettingsMapping.fields(base.global), to: SettingsMapping.fields(g))
             guard !patch.isEmpty else { return [] }
             return [OutboxCall("settings:updateGlobal", ["patch": .object(patch), "at": at])]
 

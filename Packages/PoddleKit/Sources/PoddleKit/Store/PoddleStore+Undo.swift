@@ -7,6 +7,12 @@ public struct RestorePoint: Sendable, Hashable {
     public let states: [String: EpisodeState]
     /// The whole queue's order beforehand, so removed items go back between the same neighbours.
     public let queue: [String]
+    /// The episode that was pinned as playing beforehand, if any, so Undo restores its pin too.
+    public let pinnedEpisodeId: String?
+
+    public init(states: [String: EpisodeState], queue: [String], pinnedEpisodeId: String? = nil) {
+        self.states = states; self.queue = queue; self.pinnedEpisodeId = pinnedEpisodeId
+    }
 }
 
 extension PoddleStore {
@@ -16,7 +22,8 @@ extension PoddleStore {
     public func restorePoint(_ episodeIds: some Sequence<String>) -> RestorePoint {
         RestorePoint(
             states: Dictionary(episodeIds.map { ($0, liveState($0)) }, uniquingKeysWith: { a, _ in a }),
-            queue: snapshot.queue.map(\.episodeId)
+            queue: snapshot.queue.map(\.episodeId),
+            pinnedEpisodeId: snapshot.queue.first(where: \.pinned)?.episodeId
         )
     }
 
@@ -49,7 +56,11 @@ extension PoddleStore {
             }
         }
         for (index, id) in point.queue.enumerated() where point.states[id] != nil && !snapshot.isQueued(id) {
-            reinsert(id, at: index, in: point.queue)
+            if id == point.pinnedEpisodeId {
+                perform(.enqueue(episodeId: id, position: .top))
+            } else {
+                reinsert(id, at: index, in: point.queue)
+            }
         }
     }
 

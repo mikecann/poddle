@@ -83,10 +83,15 @@ async function keyFor(ctx: QueryCtx, position: QueuePosition, exclude?: Id<"queu
   return keyBetween(first.orderKey, second?.orderKey ?? null);
 }
 
-async function clearOtherPinned(ctx: MutationCtx, keepId: Id<"queueItems"> | null, now: number) {
+async function hasNewerPin(ctx: QueryCtx, excludeId: Id<"queueItems"> | null, at: number): Promise<boolean> {
+  const items = await orderedQueue(ctx);
+  return items.some((item) => item.pinned && item._id !== excludeId && item.orderUpdatedAt > at);
+}
+
+async function clearOtherPinned(ctx: MutationCtx, keepId: Id<"queueItems"> | null, at: number, now: number) {
   const items = await orderedQueue(ctx);
   for (const item of items) {
-    if (item.pinned && item._id !== keepId) {
+    if (item.pinned && item._id !== keepId && item.orderUpdatedAt <= at) {
       await ctx.db.patch("queueItems", item._id, { pinned: undefined, updatedAt: now });
     }
   }
@@ -104,9 +109,13 @@ export async function addToQueue(
   if (tomb && tomb.deletedAt > at) return false;
   const existing = await queueItemFor(ctx, episode._id);
   if (existing && existing.orderUpdatedAt > at) return false;
-  const orderKey = await keyFor(ctx, position, existing?._id);
+  const wantPin = position === "top";
+  // A stale offline playNow mustn't steal index 0 or clear a newer playing pin from another device.
+  const newerPinExists = wantPin && (await hasNewerPin(ctx, existing?._id ?? null, at));
+  const effectivePosition: QueuePosition = newerPinExists ? "next" : position;
+  const orderKey = await keyFor(ctx, effectivePosition, existing?._id);
   const now = Date.now();
-  const pinned = position === "top" ? true : undefined;
+  const pinned = wantPin && !newerPinExists ? true : undefined;
   let itemId: Id<"queueItems">;
   if (existing) {
     itemId = existing._id;
@@ -125,7 +134,7 @@ export async function addToQueue(
       updatedAt: now,
     });
   }
-  if (pinned) await clearOtherPinned(ctx, itemId, now);
+  if (pinned) await clearOtherPinned(ctx, itemId, at, now);
   return true;
 }
 
@@ -145,6 +154,8 @@ export async function moveInQueue(
 ): Promise<boolean> {
   const item = await queueItemFor(ctx, episodeId);
   if (!item || item.orderUpdatedAt > at) return false;
+  // A stale offline auto-advance or resume mustn't steal the playing head from a newer pin.
+  if (pin && (await hasNewerPin(ctx, item._id, at))) return false;
   let orderKey: string | undefined;
   const after = afterEpisodeId ? await queueItemFor(ctx, afterEpisodeId) : null;
   if (afterEpisodeId === null) {
@@ -170,7 +181,7 @@ export async function moveInQueue(
       ? { pinned: undefined }
       : {};
   await ctx.db.patch("queueItems", item._id, { orderKey, ...pinnedPatch, orderUpdatedAt: at, updatedAt: now });
-  if (pin) await clearOtherPinned(ctx, item._id, now);
+  if (pin) await clearOtherPinned(ctx, item._id, at, now);
   return true;
 }
 

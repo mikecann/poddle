@@ -255,6 +255,8 @@ Global-only fields: `keepLatest` (Int or `"all"`, `"all"`: the default for every
 | `settings:forPodcast` | query | `podcastId` | `{ overrides: { [field]?: value }, resolved: { …every per-show field, inherited: [String] } }`. `inherited` lists fields showing the default (grey "(default)" in the UI). |
 | `settings:resolved` | query | `podcastId` | The `resolved` object alone (`override ?? global`). |
 | `settings:updateGlobal` | mutation | `patch: { [field]?: value }`, `at` | `[String]` fields applied. |
+| `settings:addPriorityShow` | mutation | `podcastId`, `at` | `Bool`. Atomically appends a subscribed show to `priorityPodcastIds` (LWW per show) so concurrent additions merge and unsubscribed shows are rejected. |
+| `settings:removePriorityShow` | mutation | `podcastId`, `at` | `Bool`. Atomically removes a show from `priorityPodcastIds` (LWW per show). |
 | `settings:updatePodcast` | mutation | `podcastId`, `patch: { [field]?: value \| null }`, `at` | `[String]` fields applied. A value sets the override; `null` resets to "use default". |
 
 Both updates are LWW **per field**. The speed sheet's scope switch is client logic: write to `updatePodcast` or `updateGlobal` depending on scope.

@@ -182,6 +182,20 @@ describe("changing the setting", () => {
     await t.mutation(api.settings.updateGlobal, { patch: { keepLatest: 1 }, at: BASE + 100 });
     expect(await upNextWithShows(t)).toEqual(["A Ep 0", "A Ep 2", "B Ep 0", "B Ep 1", "B Ep 2"]);
   });
+
+  test("in live sort modes, Keep Latest only exempts a pinned playing row, not an unpinned stored first row", async () => {
+    const t = setup();
+    const { podcastId, episodeIds } = await queuedShow(t, 2);
+    await t.mutation(api.settings.updateGlobal, { patch: { queueOrder: "newestFirst" }, at: BASE + 50 });
+    // Neither Ep 0 nor Ep 1 is pinned or started: Keep Latest 1 trims older Ep 0 even though it was orderKey #0.
+    await keep(t, podcastId, 1, BASE + 100);
+    expect(await upNext(t)).toEqual(["Ep 1"]);
+
+    // If an older episode IS explicitly pinned (playing), Keep Latest 1 still spares it.
+    await t.mutation(api.queue.playNow, { episodeId: episodeIds[0]!, at: BASE + 150 });
+    await keep(t, podcastId, 1, BASE + 200);
+    expect(await upNext(t)).toEqual(["Ep 0", "Ep 1"]);
+  });
 });
 
 describe("existing people", () => {

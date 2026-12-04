@@ -96,12 +96,14 @@ struct PodcastView: View {
                 .cloudCard()
                 .padding(.vertical, 4)
                 .swipeRow(
-                    leading: SwipeEdge(
-                        short: .upNext("Add to Up Next") { store.queueLast(item.id) },
-                        long: store.queueOrder == .manual
-                            ? SwipeAction(title: "Play next", systemImage: "text.line.first.and.arrowtriangle.forward", fill: Fills.actionTomato) { store.playNext(item.id) }
-                            : nil
-                    ),
+                    leading: item.isQueued
+                        ? .none
+                        : SwipeEdge(
+                            short: .upNext("Add to Up Next") { store.queueLast(item.id) },
+                            long: store.queueOrder == .manual
+                                ? SwipeAction(title: "Play next", systemImage: "text.line.first.and.arrowtriangle.forward", fill: Fills.actionTomato) { store.playNext(item.id) }
+                                : nil
+                        ),
                     trailing: item.state.played
                         ? SwipeEdge(short: SwipeAction(title: "Unplayed", systemImage: "circle", fill: Fills.actionInk) { store.markUnplayed(item.id) })
                         : SwipeEdge(short: .played { actions.markPlayed(item) }.keepingRow)

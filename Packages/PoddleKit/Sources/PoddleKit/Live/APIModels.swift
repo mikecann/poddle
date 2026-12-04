@@ -618,8 +618,9 @@ enum SettingsMapping {
             "cellularDownloads": .string(api(g.cellularDownloads)),
             "deletePlayedAfterHours": .number(api(g.deletePlayed)),
             "storageCapBytes": .number(g.storageCapGB * gib),
-            "queueOrder": .string(g.queueOrder.rawValue),
-            "priorityPodcastIds": .array(g.priorityPodcastIds.map(JSONValue.string)),
+            // `queueOrder` and `priorityPodcastIds` have their own single-field mutations
+            // (`.setQueueOrder`, `.addPriorityShow`, `.removePriorityShow`, `.reorderPriorityShows`)
+            // so unrelated SettingsView edits can never overwrite another device's queue order.
         ]
     }
 

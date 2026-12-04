@@ -76,9 +76,12 @@ public final class MockPlayer: PoddlePlayer {
     }
 
     public func resume() {
-        guard currentEpisodeId != nil else {
-            if let next = store.upNext(excluding: nil).first { play(next.id) }
+        guard let id = currentEpisodeId else {
+            if let next = store.queue.first { play(next.id) }
             return
+        }
+        if store.snapshot.queue.first(where: { $0.episodeId == id })?.pinned == false {
+            store.promotePlayingHead(id)
         }
         isPlaying = true
         lastTick = Date()

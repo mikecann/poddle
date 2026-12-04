@@ -105,5 +105,31 @@ describe("settings queries with a stored global row", () => {
       priorityPodcastIds: [p2, p1],
     });
   });
+
+  test("atomic addPriorityShow / removePriorityShow merge concurrent edits and reject unfollowed shows", async () => {
+    const t = setup();
+    const { podcastId: news } = await seedShow(t, 1, { title: "news" });
+    const { podcastId: tech } = await seedShow(t, 1, { title: "tech" });
+    const { podcastId: unsub } = await seedShow(t, 1, { title: "unsub" });
+    await t.mutation(api.podcasts.unsubscribe, { podcastId: unsub, at: BASE + 1 });
+
+    // iPad adds `news` at 10:00; offline iPhone adds `tech` at 10:01 -> both survive.
+    expect(await t.mutation(api.settings.addPriorityShow, { podcastId: news, at: BASE + 10 })).toBe(true);
+    expect(await t.mutation(api.settings.addPriorityShow, { podcastId: tech, at: BASE + 11 })).toBe(true);
+    expect((await t.query(api.settings.getGlobal, {})).priorityPodcastIds).toEqual([news, tech]);
+
+    // Stale offline device trying to prioritize an unfollowed show is rejected (and filtered on updateGlobal).
+    expect(await t.mutation(api.settings.addPriorityShow, { podcastId: unsub, at: BASE + 12 })).toBe(false);
+    await t.mutation(api.settings.updateGlobal, {
+      at: BASE + 13,
+      patch: { priorityPodcastIds: [unsub, tech, news] },
+    });
+    expect((await t.query(api.settings.getGlobal, {})).priorityPodcastIds).toEqual([tech, news]);
+
+    // Removing `news` leaves `tech`; a stale replayed add of `news` doesn't undo it.
+    expect(await t.mutation(api.settings.removePriorityShow, { podcastId: news, at: BASE + 20 })).toBe(true);
+    expect(await t.mutation(api.settings.addPriorityShow, { podcastId: news, at: BASE + 15 })).toBe(false);
+    expect((await t.query(api.settings.getGlobal, {})).priorityPodcastIds).toEqual([tech]);
+  });
 });
 

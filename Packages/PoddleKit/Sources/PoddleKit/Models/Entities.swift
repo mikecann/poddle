@@ -88,9 +88,10 @@ public struct Episode: Codable, Sendable, Hashable, Identifiable {
 
     /// Publication date for "newest/oldest" ordering at `now`, matching backend `datedAt`
     /// (`convex/lib/ingest.ts`): a date more than a day ahead (a typo'd year) falls back to
-    /// `firstSeenAt` so it doesn't stay pinned as newest forever.
+    /// `firstSeenAt` (or `now` on an older offline cache before sync fills `firstSeenAt`) so it
+    /// doesn't pin itself at the top of Newest first or the top of Oldest first.
     public func effectivePubDate(now: Millis) -> Millis {
-        pubDate > now + 86_400_000 ? (firstSeenAt ?? 0) : pubDate
+        pubDate > now + 86_400_000 ? (firstSeenAt ?? now) : pubDate
     }
 }
 

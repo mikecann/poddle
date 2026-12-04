@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import type { Id } from "./_generated/dataModel";
 import { userMutation, userQuery } from "./lib/auth";
 import {
   globalSettingFields,
@@ -11,7 +12,7 @@ import {
   showSettingFields,
 } from "./lib/settings";
 import { trimInheritingShows, trimShowAfterChange } from "./lib/keepLatest";
-import { ensureLibraryRow } from "./lib/library";
+import { ensureLibraryRow, subscriptionFor } from "./lib/library";
 import { globalSettingsDoc, overridesOf, podcastSettingsDoc } from "./lib/settingsDb";
 import { clientAt } from "./lib/state";
 
@@ -75,14 +76,79 @@ export const updateGlobal = userMutation({
   handler: async (ctx, { patch, at: sent }) => {
     const at = clientAt(sent);
     const existing = await globalSettingsDoc(ctx);
-    const { values, times, applied } = lwwPatch(patch, existing?.fieldTimes ?? {}, at);
+    const fieldTimes = existing?.fieldTimes ?? {};
+    const { values, times, applied } = lwwPatch(patch, fieldTimes, at);
+    if (applied.includes("priorityPodcastIds")) {
+      const existingIds = existing?.priorityPodcastIds ?? [];
+      const existingSet = new Set(existingIds);
+      const requested = values.priorityPodcastIds as Id<"podcasts">[];
+      const merged: Id<"podcasts">[] = [];
+      for (const id of requested) {
+        const showTime = fieldTimes[`priorityPodcastIds:${id}`] ?? 0;
+        // Don't re-add a show that another device removed after this reorder started.
+        if (showTime > at && !existingSet.has(id)) continue;
+        if ((await subscriptionFor(ctx, id))?.subscribed) merged.push(id);
+      }
+      // Preserve shows added on another device after this reorder started.
+      const mergedSet = new Set(merged);
+      for (const id of existingIds) {
+        if (mergedSet.has(id)) continue;
+        if ((fieldTimes[`priorityPodcastIds:${id}`] ?? 0) > at && (await subscriptionFor(ctx, id))?.subscribed) {
+          merged.push(id);
+          mergedSet.add(id);
+        }
+      }
+      values.priorityPodcastIds = merged;
+    }
     const now = Date.now();
-    if (existing) await ctx.db.patch(existing._id, { ...values, fieldTimes: times, updatedAt: now });
+    if (existing) await ctx.db.patch("globalSettings", existing._id, { ...values, fieldTimes: times, updatedAt: now });
     else await ctx.db.insert("globalSettings", { userId: ctx.userId, ...stripUndefined(values), fieldTimes: times, updatedAt: now });
     // A new default "Keep latest" applies to Up Next straight away, not just when the next episode
     // lands. Old apps' `keepLatestDownloaded` is only their download count and trims nothing.
     if (applied.includes("keepLatest")) await trimInheritingShows(ctx, at);
     return applied;
+  },
+});
+
+/** Atomically append a subscribed show to the priority shortlist so concurrent adds merge cleanly. */
+export const addPriorityShow = userMutation({
+  args: { podcastId: v.id("podcasts"), at: v.number() },
+  returns: v.boolean(),
+  handler: async (ctx, { podcastId, at: sent }) => {
+    const at = clientAt(sent);
+    const sub = await subscriptionFor(ctx, podcastId);
+    if (!sub?.subscribed) return false;
+    const existing = await globalSettingsDoc(ctx);
+    const fieldTimes = existing?.fieldTimes ?? {};
+    const itemKey = `priorityPodcastIds:${podcastId}`;
+    if (at < (fieldTimes[itemKey] ?? 0)) return false;
+    const current = existing?.priorityPodcastIds ?? [];
+    const next = current.includes(podcastId) ? current : [...current, podcastId];
+    const times = { ...fieldTimes, [itemKey]: at };
+    const now = Date.now();
+    if (existing) await ctx.db.patch("globalSettings", existing._id, { priorityPodcastIds: next, fieldTimes: times, updatedAt: now });
+    else await ctx.db.insert("globalSettings", { userId: ctx.userId, priorityPodcastIds: next, fieldTimes: times, updatedAt: now });
+    return true;
+  },
+});
+
+/** Atomically remove one show from the priority shortlist without clobbering concurrent additions. */
+export const removePriorityShow = userMutation({
+  args: { podcastId: v.id("podcasts"), at: v.number() },
+  returns: v.boolean(),
+  handler: async (ctx, { podcastId, at: sent }) => {
+    const at = clientAt(sent);
+    const existing = await globalSettingsDoc(ctx);
+    const fieldTimes = existing?.fieldTimes ?? {};
+    const itemKey = `priorityPodcastIds:${podcastId}`;
+    if (at < (fieldTimes[itemKey] ?? 0)) return false;
+    const current = existing?.priorityPodcastIds ?? [];
+    const next = current.filter((id) => id !== podcastId);
+    const times = { ...fieldTimes, [itemKey]: at };
+    const now = Date.now();
+    if (existing) await ctx.db.patch("globalSettings", existing._id, { priorityPodcastIds: next, fieldTimes: times, updatedAt: now });
+    else await ctx.db.insert("globalSettings", { userId: ctx.userId, priorityPodcastIds: next, fieldTimes: times, updatedAt: now });
+    return true;
   },
 });
 
@@ -95,7 +161,7 @@ export const updatePodcast = userMutation({
     const existing = await podcastSettingsDoc(ctx, podcastId);
     const { values, times, applied } = lwwPatch(patch, existing?.fieldTimes ?? {}, at);
     const now = Date.now();
-    if (existing) await ctx.db.patch(existing._id, { ...values, fieldTimes: times, updatedAt: now });
+    if (existing) await ctx.db.patch("podcastSettings", existing._id, { ...values, fieldTimes: times, updatedAt: now });
     else {
       await ensureLibraryRow(ctx, podcastId);
       await ctx.db.insert("podcastSettings", { userId: ctx.userId, podcastId, ...stripUndefined(values), fieldTimes: times, updatedAt: now });

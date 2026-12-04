@@ -69,7 +69,9 @@ public enum Mutation: Codable, Sendable, Hashable {
     case unsubscribe(podcastId: String)
     case setSpeed(Double, scope: SpeedScope)
     case setQueueOrder(QueueOrder)
-    case setPriorityPodcastIds([String])
+    case addPriorityShow(podcastId: String)
+    case removePriorityShow(podcastId: String)
+    case reorderPriorityShows([String])
     case updatePodcastSettings(PodcastSettings)
     case updateGlobalSettings(GlobalSettings)
     // Device-side records that ride the live outbox but don't change the library.
@@ -199,7 +201,15 @@ extension LibrarySnapshot {
         case let .setQueueOrder(order):
             global.queueOrder = order
 
-        case let .setPriorityPodcastIds(ids):
+        case let .addPriorityShow(podcastId):
+            if !global.priorityPodcastIds.contains(podcastId) {
+                global.priorityPodcastIds.append(podcastId)
+            }
+
+        case let .removePriorityShow(podcastId):
+            global.priorityPodcastIds.removeAll { $0 == podcastId }
+
+        case let .reorderPriorityShows(ids):
             global.priorityPodcastIds = ids
 
         case let .updatePodcastSettings(settings):

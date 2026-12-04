@@ -28,10 +28,17 @@ struct RootView: View {
         .modifier(MobileDownloadPrompt())
         .modifier(CompanionDirector())
         .modifier(ReviewPromptDirector())
-        // Up Next (or its live order) changed: download what's coming, clean up what's done.
+        // Up Next (or its live order) changed: keep an unstarted preloaded episode in sync with the
+        // live head, download what's coming, and clean up what's done.
         .onChange(of: store.queue.map(\.id)) { _, queue in
-            // First launch with no cache: the queue arrives after the player was set up.
-            if player.currentEpisodeId == nil, let head = queue.first { player.load(head) }
+            if let head = queue.first {
+                let current = player.currentEpisodeId
+                let isCurrentPinned = current.flatMap { id in store.snapshot.queue.first { $0.episodeId == id }?.pinned } ?? false
+                let hasStarted = current.map { store.snapshot.state($0).position > 0 } ?? false
+                if current == nil || (!player.isPlaying && !isCurrentPinned && !hasStarted && current != head) {
+                    player.load(head)
+                }
+            }
             AppServices.current?.runHousekeeping()
         }
         // Their settings just arrived (a fresh sign-in): now it's safe to auto-download.

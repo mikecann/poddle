@@ -58,7 +58,7 @@ struct ShowSettingsSheet: View {
                 )
                 .padding(.horizontal, 16)
                 .accessibilityIdentifier("showSettings.newEpisodes")
-                Text(r.autoAdd.value.shown.explanation)
+                Text(newEpisodesExplanation)
                     .font(.text(12.5)).foregroundStyle(Palette.ink2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 32).padding(.top, 8)
@@ -120,6 +120,15 @@ struct ShowSettingsSheet: View {
     }
 
     private func update(_ change: (inout PodcastSettings) -> Void) { store.updateSettings(podcastId, change) }
+
+    private var newEpisodesExplanation: String {
+        let shown = r.autoAdd.value.shown
+        guard store.queueOrder != .manual, shown != .dontAdd else { return shown.explanation }
+        if let rank = store.priorityRank(for: podcastId) {
+            return "Priority #\(rank) · new episodes join Up Next, ordered by Queue order (\(store.queueOrder.label.lowercased()))."
+        }
+        return "New episodes join Up Next, ordered by Queue order (\(store.queueOrder.label.lowercased()))."
+    }
 
     private func label(_ title: String, isOverride: Bool) -> some View {
         HStack(spacing: 6) {

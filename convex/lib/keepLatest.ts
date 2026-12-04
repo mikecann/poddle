@@ -34,15 +34,21 @@ export async function trimToKeepLatest(
     .withIndex("by_user_podcast", (q) => q.eq("userId", ctx.userId).eq("podcastId", podcastId))
     .collect();
   if (items.length <= keep) return 0;
-  const first = await ctx.db
-    .query("queueItems")
-    .withIndex("by_user_orderKey", (q) => q.eq("userId", ctx.userId))
-    .first();
+  const queueOrder = resolveGlobalSettings(await globalSettingsDoc(ctx)).queueOrder;
+  // In manual mode, the lowest orderKey is what's playing. In live sort modes, only an
+  // explicitly pinned playing item is exempt (started/played/starred items stay exempt below).
+  const first =
+    queueOrder === "manual"
+      ? await ctx.db
+          .query("queueItems")
+          .withIndex("by_user_orderKey", (q) => q.eq("userId", ctx.userId))
+          .first()
+      : null;
 
   const now = Date.now();
   const queued = [];
   for (const item of items) {
-    const episode = await ctx.db.get(item.episodeId);
+    const episode = await ctx.db.get("episodes", item.episodeId);
     // Capped, so an item dated in the future (a typo'd year) doesn't stay "newest" and push out real ones.
     queued.push({ item, publishedAt: episode ? (datedAt(episode, now) ?? episode.firstSeenAt) : item.addedAt });
   }
@@ -50,7 +56,7 @@ export async function trimToKeepLatest(
 
   let removed = 0;
   for (const { item } of queued.slice(keep)) {
-    if (item._id === first?._id) continue;
+    if (item.pinned || (first && item._id === first._id)) continue;
     const state = await ctx.db
       .query("episodeStates")
       .withIndex("by_user_episode", (q) => q.eq("userId", ctx.userId).eq("episodeId", item.episodeId))

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { api } from "../convex/_generated/api";
+import { api, internal } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import { setup, type T } from "./helpers";
 import { BASE, seedShow } from "./seed";
@@ -400,33 +400,68 @@ describe("Queue order and priority shows", () => {
     ]);
   });
 
-  test("an unpinned queue (ingested into empty queue, or after removing the playing episode) sorts every row", async () => {
+  test("feed ingestion into an empty queue and removing a playing head both sort every remaining row", async () => {
     const t = setup();
     const hour = 3_600_000;
-    const other = await seedShow(t, 1, { title: "other" });
-    const news = await seedShow(t, 1, { title: "news" });
+    const other = await seedShow(t, 0, { title: "other" });
+    const news = await seedShow(t, 0, { title: "news" });
+    const third = await seedShow(t, 1, { title: "third" });
     await t.run(async (ctx) => {
-      await ctx.db.patch(other.episodeIds[0]!, { pubDate: BASE - 5 * hour });
-      await ctx.db.patch(news.episodeIds[0]!, { pubDate: BASE - 1 * hour });
+      await ctx.db.patch("episodes", third.episodeIds[0]!, { pubDate: BASE - 9 * hour });
     });
-    const names = new Map<string, string>([
-      [other.episodeIds[0]!, "other"],
-      [news.episodeIds[0]!, "news"],
-    ]);
     await t.mutation(api.settings.updateGlobal, {
       at: at(1),
       patch: { queueOrder: "newestFirst", priorityPodcastIds: [news.podcastId] },
     });
-    // Non-priority arrives first into an empty queue, then priority arrives second (neither played).
-    await t.mutation(api.queue.add, { episodeId: other.episodeIds[0]!, position: "bottom", at: at(2) });
-    await t.mutation(api.queue.add, { episodeId: news.episodeIds[0]!, position: "bottom", at: at(3) });
-    expect(await order(t, names)).toEqual(["news", "other"]);
+    // Non-priority episode arrives first via feed ingest into an empty queue, then priority arrives second.
+    const ingestOne = async (podcastId: Id<"podcasts">, guid: string, title: string, pubDate: number) => {
+      const claim = (await t.raw.mutation(internal.feeds.claimFetch, { podcastId }))!;
+      await t.raw.mutation(internal.feeds.ingestEpisodes, {
+        podcastId,
+        lease: claim.lease,
+        mode: "normal",
+        isFirstChunk: true,
+        episodes: [{ guid, title, enclosureUrl: `https://cdn.example.com/${guid}.mp3`, pubDate, duration: 600, transcripts: [] }],
+      });
+      await t.raw.mutation(internal.feeds.recordFetch, { podcastId, lease: claim.lease, status: 200, changed: true });
+    };
+    await ingestOne(other.podcastId, "other-1", "Other Ep", BASE - 5 * hour);
+    await ingestOne(news.podcastId, "news-1", "News Ep", BASE - 1 * hour);
+    const titles = async () => (await t.query(api.queue.upNext, {})).map((r) => r.row.episode.title);
+    expect(await titles()).toEqual(["News Ep", "Other Ep"]);
 
-    // Playing `other` pins it at the head; removing it unpins and puts `news` back at index 0.
-    await t.mutation(api.queue.playNow, { episodeId: other.episodeIds[0]!, at: at(4) });
-    expect(await order(t, names)).toEqual(["other", "news"]);
-    await t.mutation(api.queue.remove, { episodeId: other.episodeIds[0]!, at: at(5) });
-    expect(await order(t, names)).toEqual(["news"]);
+    // Explicitly playing `third` pins it at index 0; removing it leaves 2 unpinned rows that still sort `["News Ep", "Other Ep"]`.
+    await t.mutation(api.queue.playNow, { episodeId: third.episodeIds[0]!, at: at(4) });
+    expect(await titles()).toEqual(["Ep 0", "News Ep", "Other Ep"]);
+    await t.mutation(api.queue.remove, { episodeId: third.episodeIds[0]!, at: at(5) });
+    expect(await titles()).toEqual(["News Ep", "Other Ep"]);
+  });
+
+  test("stale offline pin (playNow or move with pin) cannot clear or steal a newer playing pin", async () => {
+    const { t, names, news, tech, playingShow } = await multiShowFixture();
+    await t.mutation(api.settings.updateGlobal, {
+      at: at(20),
+      patch: { queueOrder: "newestFirst", priorityPodcastIds: [news.podcastId] },
+    });
+    // iPad starts `tech-old` at 10:05.
+    await t.mutation(api.queue.playNow, { episodeId: tech.episodeIds[0]!, at: at(50) });
+    expect((await order(t, names))[0]).toBe("tech-old");
+
+    // Offline phone had auto-advanced to `playing` at 10:00 (older than iPad's 10:05 pin).
+    expect(
+      await t.mutation(api.queue.move, {
+        episodeId: playingShow.episodeIds[0]!,
+        afterEpisodeId: null,
+        pin: true,
+        at: at(40),
+      }),
+    ).toBe(false);
+    // Offline phone also replays an older playNow for `news-old` at 10:01: mustn't steal `tech-old`'s pin.
+    await t.mutation(api.queue.playNow, { episodeId: news.episodeIds[0]!, at: at(41) });
+    const q = await t.query(api.queue.upNext, {});
+    expect(q[0]!.item.episodeId).toBe(tech.episodeIds[0]);
+    expect(q[0]!.item.pinned).toBe(true);
+    expect(q.filter((r) => r.item.pinned)).toHaveLength(1);
   });
 
   test("pinning via queue:move promotes an existing item without resurrecting a removed one", async () => {

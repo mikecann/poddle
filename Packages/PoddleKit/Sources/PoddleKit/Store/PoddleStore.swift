@@ -226,13 +226,9 @@ public final class PoddleStore {
         return sortQueueItems(snapshot.queue)
     }
 
-    /// The Up Next list: the queue minus whatever's loaded in the player.
+    /// The Up Next list: the queue in play order minus whatever's loaded in the player.
     public func upNext(excluding current: String?) -> [EpisodeItem] {
-        guard snapshot.global.queueOrder != .manual else {
-            return queue.filter { $0.id != current }
-        }
-        let rest = snapshot.queue.filter { $0.episodeId != current }
-        return sortQueueItems(rest)
+        queue.filter { $0.id != current }
     }
 
     /// Wall-clock time to get through these at each show's own speed.
@@ -413,18 +409,13 @@ public final class PoddleStore {
 
     public func addPriorityShow(_ podcastId: String) {
         guard canPrioritizeShow(podcastId) else { return }
-        var ids = snapshot.global.priorityPodcastIds
-        guard !ids.contains(podcastId) else { return }
-        ids.append(podcastId)
-        perform(.setPriorityPodcastIds(ids))
+        guard !snapshot.global.priorityPodcastIds.contains(podcastId) else { return }
+        perform(.addPriorityShow(podcastId: podcastId))
     }
 
     public func removePriorityShow(_ podcastId: String) {
-        var ids = snapshot.global.priorityPodcastIds
-        let before = ids.count
-        ids.removeAll { $0 == podcastId }
-        guard ids.count != before else { return }
-        perform(.setPriorityPodcastIds(ids))
+        guard snapshot.global.priorityPodcastIds.contains(podcastId) else { return }
+        perform(.removePriorityShow(podcastId: podcastId))
     }
 
     public func togglePriorityShow(_ podcastId: String) {
@@ -436,7 +427,7 @@ public final class PoddleStore {
         active.moveElements(fromOffsets: source, toOffset: destination)
         let activeSet = Set(active)
         let preserved = snapshot.global.priorityPodcastIds.filter { !activeSet.contains($0) }
-        perform(.setPriorityPodcastIds(active + preserved))
+        perform(.reorderPriorityShows(active + preserved))
     }
 
     public func movePriorityShow(_ podcastId: String, by delta: Int) {
@@ -447,7 +438,7 @@ public final class PoddleStore {
         active.swapAt(i, target)
         let activeSet = Set(active)
         let preserved = snapshot.global.priorityPodcastIds.filter { !activeSet.contains($0) }
-        perform(.setPriorityPodcastIds(active + preserved))
+        perform(.reorderPriorityShows(active + preserved))
     }
 
     // MARK: - Downloads (device only)

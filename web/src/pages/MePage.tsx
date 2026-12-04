@@ -82,7 +82,13 @@ function Dashboard() {
             <EmptyListening>Nothing to listen to. Add an episode in the app.</EmptyListening>
           ) : (
             <ul className="list">
-              {upNext.map(({ row }, i) => <EpisodeRowView key={row.episode._id} row={row} playing={i === 0} />)}
+              {upNext.map(({ item, row }, i) => (
+                <EpisodeRowView
+                  key={row.episode._id}
+                  row={row}
+                  playing={item.pinned === true || (i === 0 && (row.state?.position ?? 0) > 0)}
+                />
+              ))}
             </ul>
           )}
         </section>
