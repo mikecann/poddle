@@ -138,15 +138,41 @@ struct SettingsView: View {
 
                 GroupLabel(text: "New episodes")
                 GroupCard {
-                    Menu {
-                        Picker("Where they go", selection: Binding(get: { g.autoAdd.shown }, set: { v in store.updateGlobal { $0.autoAdd = v } })) {
-                            ForEach(AutoAdd.choices, id: \.self) { Text($0.choiceLabel).tag($0) }
+                    if store.queueOrder == .manual {
+                        Menu {
+                            Picker("Where they go", selection: Binding(get: { g.autoAdd.shown }, set: { v in store.updateGlobal { $0.autoAdd = v } })) {
+                                ForEach(AutoAdd.choices, id: \.self) { Text($0.choiceLabel).tag($0) }
+                            }
+                        } label: {
+                            Cell(title: "Where they go") { MenuValue(text: g.autoAdd.choiceLabel, isOverride: false) }
+                                .contentShape(Rectangle())
                         }
-                    } label: {
-                        Cell(title: "Where they go") { MenuValue(text: g.autoAdd.choiceLabel, isOverride: false) }
+                        .menuStyle(.button).buttonStyle(.plain)
+                    } else {
+                        Menu {
+                            Picker("Where they go", selection: Binding(
+                                get: { g.autoAdd.shown != .dontAdd },
+                                set: { add in
+                                    store.updateGlobal { settings in
+                                        if add {
+                                            if settings.autoAdd.shown == .dontAdd { settings.autoAdd = .upNextBottom }
+                                        } else {
+                                            settings.autoAdd = .dontAdd
+                                        }
+                                    }
+                                }
+                            )) {
+                                Text("Add to Up Next").tag(true)
+                                Text("Don't add").tag(false)
+                            }
+                        } label: {
+                            Cell(title: "Where they go") {
+                                MenuValue(text: g.autoAdd.shown == .dontAdd ? "Don't add" : "Add to Up Next", isOverride: false)
+                            }
                             .contentShape(Rectangle())
+                        }
+                        .menuStyle(.button).buttonStyle(.plain)
                     }
-                    .menuStyle(.button).buttonStyle(.plain)
                     toggle("Notifications", \.notifications)
                     if push.notAskedYet || push.isDenied {
                         Button { push.requestAuthorizationIfNeeded() } label: {

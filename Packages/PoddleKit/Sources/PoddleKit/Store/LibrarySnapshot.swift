@@ -210,13 +210,28 @@ extension LibrarySnapshot {
             global.priorityPodcastIds.removeAll { $0 == podcastId }
 
         case let .reorderPriorityShows(ids):
-            global.priorityPodcastIds = ids
+            let current = global.priorityPodcastIds
+            let currentSet = Set(current)
+            var next: [String] = []
+            var seen = Set<String>()
+            for id in ids where currentSet.contains(id) && seen.insert(id).inserted {
+                next.append(id)
+            }
+            for id in current where seen.insert(id).inserted {
+                next.append(id)
+            }
+            global.priorityPodcastIds = next
 
         case let .updatePodcastSettings(settings):
             podcastSettings[settings.podcastId] = settings
 
         case let .updateGlobalSettings(settings):
-            global = settings
+            // `queueOrder` and `priorityPodcastIds` have their own dedicated mutations; preserve
+            // them here so an unrelated Settings edit pending in the outbox never reverts them.
+            var merged = settings
+            merged.queueOrder = global.queueOrder
+            merged.priorityPodcastIds = global.priorityPodcastIds
+            global = merged
 
         case .recordSessions, .registerDevice:
             break

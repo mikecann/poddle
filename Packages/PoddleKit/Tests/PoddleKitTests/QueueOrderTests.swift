@@ -140,39 +140,40 @@ import Testing
         #expect(!store.snapshot.isQueued("e_news_old"))
     }
 
-    @Test func typoFuturePubDateFallsBackToFirstSeenAtOrNow() {
+    @Test func typoFuturePubDateFallsBackToFirstSeenAtOrQueueAddedAt() {
         let now: Millis = 1_760_000_000_000
+        let day: Millis = 86_400_000
         let podcasts = ["p": Podcast(id: "p", feedURL: "https://ex/p", title: "Daily", author: "Host", subscribed: true)]
         let episodes = [
             "e_typo": Episode(
                 id: "e_typo", podcastId: "p", enclosureURL: "https://ex/1.mp3", title: "Typo 2099",
-                pubDate: now + 365 * 86_400_000, duration: 600, firstSeenAt: now - 10 * 86_400_000
+                pubDate: now + 365 * day, duration: 600, firstSeenAt: now - 10 * day
             ),
             "e_typo_legacy": Episode(
                 id: "e_typo_legacy", podcastId: "p", enclosureURL: "https://ex/3.mp3", title: "Legacy Typo 2099",
-                pubDate: now + 365 * 86_400_000, duration: 600, firstSeenAt: nil
+                pubDate: now + 365 * day, duration: 600, firstSeenAt: nil
             ),
             "e_yesterday": Episode(
                 id: "e_yesterday", podcastId: "p", enclosureURL: "https://ex/2.mp3", title: "Yesterday",
-                pubDate: now - 86_400_000, duration: 600, firstSeenAt: now - 86_400_000
+                pubDate: now - day, duration: 600, firstSeenAt: now - day
             ),
         ]
+        // Legacy cached 2099 episode has no firstSeenAt yet, but its queue row knows it was added 7d ago.
         let queue = [
-            QueueItem(id: "q0", episodeId: "e_typo", orderKey: "a0", addedAt: now),
-            QueueItem(id: "q1", episodeId: "e_typo_legacy", orderKey: "a1", addedAt: now),
-            QueueItem(id: "q2", episodeId: "e_yesterday", orderKey: "a2", addedAt: now),
+            QueueItem(id: "q0", episodeId: "e_typo", orderKey: "a0", addedAt: now - 10 * day),
+            QueueItem(id: "q1", episodeId: "e_typo_legacy", orderKey: "a1", addedAt: now - 7 * day),
+            QueueItem(id: "q2", episodeId: "e_yesterday", orderKey: "a2", addedAt: now - day),
         ]
         let seed = LibrarySnapshot(podcasts: podcasts, episodes: episodes, queue: queue)
         let store = MockStore.makeStore(seed: seed, downloads: [:], sync: false)
         store.now = { Date(timeIntervalSince1970: now / 1000) }
 
-        // In Oldest first, a legacy cached 2099 episode without firstSeenAt falls back to `now` (today),
-        // NOT epoch 0, so it doesn't jump ahead of yesterday's episode.
+        // Both Oldest first and Newest first place the legacy 2099 episode using its real addedAt (7d ago).
         store.setQueueOrder(.oldestFirst)
-        #expect(store.queue.map(\.id) == ["e_typo", "e_yesterday", "e_typo_legacy"])
+        #expect(store.queue.map(\.id) == ["e_typo", "e_typo_legacy", "e_yesterday"])
 
         store.setQueueOrder(.newestFirst)
-        #expect(store.queue.map(\.id) == ["e_typo_legacy", "e_yesterday", "e_typo"])
+        #expect(store.queue.map(\.id) == ["e_yesterday", "e_typo_legacy", "e_typo"])
     }
 
     @Test func resumingPreloadedEpisodePinsItAndUpNextMatchesQueueWhenCurrentIsNil() {
@@ -193,19 +194,45 @@ import Testing
         #expect(store.upNext(excluding: nil).first?.id == playing)
     }
 
-    @Test func undoRestoresPinOnRemovedPlayingEpisode() {
+    @Test func undoRestoresPinSafelyWithoutStealingFromNewerPlayingEpisode() {
         let (store, playing) = makeFixture(pinPlaying: true)
         store.setQueueOrder(.newestFirst)
         store.addPriorityShow("p_news")
         #expect(store.queue.first?.id == playing)
 
-        let point = store.restorePoint([playing])
+        // Case 1: Remove playing episode, re-queue it unpinned, then tap Undo -> restores pin.
+        let point1 = store.restorePoint([playing])
         store.removeFromQueue(playing)
-        #expect(store.queue.first?.id == "e_news_new")
-
-        store.restore(point)
+        store.queueLast(playing)
+        #expect(store.snapshot.queue.first(where: { $0.episodeId == playing })?.pinned == false)
+        store.restore(point1)
         #expect(store.snapshot.queue.first(where: { $0.episodeId == playing })?.pinned == true)
         #expect(store.queue.first?.id == playing)
+
+        // Case 2: Remove playing episode, start a DIFFERENT episode B, then tap Undo -> B keeps its pin.
+        let point2 = store.restorePoint([playing])
+        store.removeFromQueue(playing)
+        store.moveToTop("e_tech_new")
+        #expect(store.queue.first?.id == "e_tech_new")
+        store.restore(point2)
+        #expect(store.queue.first?.id == "e_tech_new")
+        #expect(store.snapshot.queue.first(where: { $0.episodeId == "e_tech_new" })?.pinned == true)
+        #expect(store.snapshot.queue.first(where: { $0.episodeId == playing })?.pinned == false)
+    }
+
+    @Test func localOverlayOfUnrelatedGlobalSettingsPreservesQueueOrderAndShortlist() {
+        var snapshot = LibrarySnapshot()
+        snapshot.global.queueOrder = .newestFirst
+        snapshot.global.priorityPodcastIds = ["p_news"]
+
+        // Simulate a stale offline Settings edit overlaid on top of the newer server snapshot.
+        var stale = GlobalSettings.defaults
+        stale.voiceBoost = false
+        snapshot.apply(.updateGlobalSettings(stale), now: 1000)
+
+        #expect(snapshot.global.voiceBoost == false)
+        #expect(snapshot.global.queueOrder == .newestFirst)
+        #expect(snapshot.global.priorityPodcastIds == ["p_news"])
     }
 
     @Test func legacyGlobalSettingsAndQueueItemJSONDecodeWithDefaults() throws {
@@ -244,7 +271,7 @@ import Testing
         #expect(orderCalls[0].name == "settings:updateGlobal")
         #expect(orderCalls[0].args["patch"] == .object(["queueOrder": .string("oldestFirst")]))
 
-        // Adding / removing a priority show uses atomic single-show mutations so concurrent edits merge.
+        // Adding / removing / reordering priority shows uses dedicated atomic mutations.
         let addCalls = LiveStore.calls(for: .addPriorityShow(podcastId: "pod_tech"), at: 1001, base: base, deviceId: "dev")
         #expect(addCalls.count == 1)
         #expect(addCalls[0].name == "settings:addPriorityShow")
@@ -254,11 +281,10 @@ import Testing
         #expect(remCalls.count == 1)
         #expect(remCalls[0].name == "settings:removePriorityShow")
 
-        // Reordering sends ONLY `priorityPodcastIds` and filters `local-` IDs.
         let reorderCalls = LiveStore.calls(for: .reorderPriorityShows(["pod_real_1", "local-temp", "pod_real_2"]), at: 1003, base: base, deviceId: "dev")
         #expect(reorderCalls.count == 1)
-        #expect(reorderCalls[0].name == "settings:updateGlobal")
-        #expect(reorderCalls[0].args["patch"] == .object(["priorityPodcastIds": .array([.string("pod_real_1"), .string("pod_real_2")])]))
+        #expect(reorderCalls[0].name == "settings:reorderPriorityShows")
+        #expect(reorderCalls[0].args["podcastIds"] == .array([.string("pod_real_1"), .string("pod_real_2")]))
 
         // `promotePlayingHead` sends `queue:move` with `pin: true` (never `queue:add`).
         let pinCalls = LiveStore.calls(for: .promotePlayingHead(episodeId: "ep_1"), at: 1004, base: base, deviceId: "dev")

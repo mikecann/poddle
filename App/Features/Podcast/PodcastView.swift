@@ -96,14 +96,7 @@ struct PodcastView: View {
                 .cloudCard()
                 .padding(.vertical, 4)
                 .swipeRow(
-                    leading: item.isQueued
-                        ? .none
-                        : SwipeEdge(
-                            short: .upNext("Add to Up Next") { store.queueLast(item.id) },
-                            long: store.queueOrder == .manual
-                                ? SwipeAction(title: "Play next", systemImage: "text.line.first.and.arrowtriangle.forward", fill: Fills.actionTomato) { store.playNext(item.id) }
-                                : nil
-                        ),
+                    leading: leadingSwipe(for: item),
                     trailing: item.state.played
                         ? SwipeEdge(short: SwipeAction(title: "Unplayed", systemImage: "circle", fill: Fills.actionInk) { store.markUnplayed(item.id) })
                         : SwipeEdge(short: .played { actions.markPlayed(item) }.keepingRow)
@@ -159,6 +152,22 @@ struct PodcastView: View {
         }
         .padding(.horizontal, 20)
         .padding(.top, 6)
+    }
+
+    private func leadingSwipe(for item: EpisodeItem) -> SwipeEdge {
+        let isPlayingOrPinned = item.id == player.currentEpisodeId
+            || store.snapshot.queue.first(where: { $0.episodeId == item.id })?.pinned == true
+        if isPlayingOrPinned { return .none }
+        let playNextAction = SwipeAction(title: "Play next", systemImage: "text.line.first.and.arrowtriangle.forward", fill: Fills.actionTomato) {
+            store.playNext(item.id)
+        }
+        if item.isQueued {
+            return store.queueOrder == .manual ? SwipeEdge(short: playNextAction) : .none
+        }
+        return SwipeEdge(
+            short: .upNext("Add to Up Next") { store.queueLast(item.id) },
+            long: store.queueOrder == .manual ? playNextAction : nil
+        )
     }
 
     private func buttons(_ podcast: Podcast) -> some View {

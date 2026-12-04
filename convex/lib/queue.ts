@@ -85,7 +85,16 @@ async function keyFor(ctx: QueryCtx, position: QueuePosition, exclude?: Id<"queu
 
 async function hasNewerPin(ctx: QueryCtx, excludeId: Id<"queueItems"> | null, at: number): Promise<boolean> {
   const items = await orderedQueue(ctx);
-  return items.some((item) => item.pinned && item._id !== excludeId && item.orderUpdatedAt > at);
+  if (items.some((item) => item.pinned && item._id !== excludeId && item.orderUpdatedAt > at)) return true;
+  // Also check tombstones of recently removed pinned heads so an older offline pin can't
+  // revive after another device started and then removed a newer playing episode.
+  const newerDeletedPin = await ctx.db
+    .query("deletions")
+    .withIndex("by_user_wasPinned_deletedAt", (q) =>
+      q.eq("userId", ctx.userId).eq("wasPinned", true).gt("deletedAt", at),
+    )
+    .first();
+  return newerDeletedPin !== null;
 }
 
 async function clearOtherPinned(ctx: MutationCtx, keepId: Id<"queueItems"> | null, at: number, now: number) {
@@ -191,9 +200,11 @@ export async function removeFromQueue(ctx: MutationCtx, episodeId: Id<"episodes"
   if (item) await ctx.db.delete("queueItems", item._id);
   const now = Date.now();
   const tomb = await queueTombstone(ctx, episodeId);
+  const wasPinned = item?.pinned ? true : tomb?.wasPinned && tomb.deletedAt >= at ? true : undefined;
   if (tomb) {
     await ctx.db.patch("deletions", tomb._id, {
       docId: item?._id ?? tomb.docId,
+      wasPinned,
       deletedAt: Math.max(tomb.deletedAt, at),
       updatedAt: now,
     });
@@ -203,6 +214,7 @@ export async function removeFromQueue(ctx: MutationCtx, episodeId: Id<"episodes"
       table: "queueItems",
       docId: item?._id ?? "",
       episodeId,
+      ...(wasPinned ? { wasPinned } : {}),
       deletedAt: at,
       updatedAt: now,
     });

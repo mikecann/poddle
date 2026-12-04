@@ -201,8 +201,8 @@ public final class PoddleStore {
             let ra = ranks[a.1.podcast.id] ?? .max
             let rb = ranks[b.1.podcast.id] ?? .max
             if ra != rb { return ra < rb }
-            let da = a.1.episode.effectivePubDate(now: now)
-            let db = b.1.episode.effectivePubDate(now: now)
+            let da = a.1.episode.effectivePubDate(now: now, fallback: a.0.addedAt)
+            let db = b.1.episode.effectivePubDate(now: now, fallback: b.0.addedAt)
             if da != db {
                 return mode == .newestFirst ? da > db : da < db
             }

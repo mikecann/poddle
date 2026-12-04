@@ -131,5 +131,29 @@ describe("settings queries with a stored global row", () => {
     expect(await t.mutation(api.settings.addPriorityShow, { podcastId: news, at: BASE + 15 })).toBe(false);
     expect((await t.query(api.settings.getGlobal, {})).priorityPodcastIds).toEqual([tech]);
   });
+
+  test("reorderPriorityShows is a pure permutation: preserves earlier concurrent adds/unfollows and never resurrects removes", async () => {
+    const t = setup();
+    const { podcastId: news } = await seedShow(t, 1, { title: "news" });
+    const { podcastId: tech } = await seedShow(t, 1, { title: "tech" });
+    const { podcastId: weather } = await seedShow(t, 1, { title: "weather" });
+    await t.mutation(api.settings.addPriorityShow, { podcastId: news, at: BASE + 1 });
+    await t.mutation(api.settings.addPriorityShow, { podcastId: tech, at: BASE + 2 });
+
+    // iPad adds `weather` at 10:01; offline iPhone swaps [tech, news] at 10:02 (later timestamp!) -> `weather` survives.
+    await t.mutation(api.settings.addPriorityShow, { podcastId: weather, at: BASE + 10 });
+    await t.mutation(api.settings.reorderPriorityShows, { podcastIds: [tech, news], at: BASE + 20 });
+    expect((await t.query(api.settings.getGlobal, {})).priorityPodcastIds).toEqual([tech, news, weather]);
+
+    // iPad removes `news` at 10:03; offline iPhone reorders [news, tech, weather] at 10:04 -> `news` is NOT resurrected.
+    await t.mutation(api.settings.removePriorityShow, { podcastId: news, at: BASE + 30 });
+    await t.mutation(api.settings.reorderPriorityShows, { podcastIds: [news, weather, tech], at: BASE + 40 });
+    expect((await t.query(api.settings.getGlobal, {})).priorityPodcastIds).toEqual([weather, tech]);
+
+    // Unfollow `weather`, reorder `[tech]`, then Undo (resubscribe) -> `weather` stays preserved in the shortlist.
+    await t.mutation(api.podcasts.unsubscribe, { podcastId: weather, at: BASE + 50 });
+    await t.mutation(api.settings.reorderPriorityShows, { podcastIds: [tech], at: BASE + 60 });
+    expect((await t.query(api.settings.getGlobal, {})).priorityPodcastIds).toEqual([tech, weather]);
+  });
 });
 

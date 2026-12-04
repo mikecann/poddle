@@ -122,9 +122,13 @@ struct UpNextView: View {
         let cardAfter = cardIndex(items)
 
         var out: [Row] = []
+        var sawPriority = false
         var insertedDivider = false
         for (idx, item) in items.enumerated() {
-            if showDivider && !insertedDivider && store.priorityRank(for: item.podcast.id) == nil {
+            let isPriority = isAuto && store.priorityRank(for: item.podcast.id) != nil
+            if isPriority {
+                sawPriority = true
+            } else if showDivider && sawPriority && !insertedDivider {
                 out.append(.otherShowsDivider)
                 insertedDivider = true
             }

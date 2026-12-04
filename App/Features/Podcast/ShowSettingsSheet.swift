@@ -51,13 +51,35 @@ struct ShowSettingsSheet: View {
                 }
 
                 GroupLabel(text: "New episodes")
-                PoddleSegmented(
-                    options: AutoAdd.choices.map { ($0, $0.choiceLabel) },
-                    selection: Binding(get: { r.autoAdd.value.shown }, set: { v in update { $0.autoAdd = v == g.autoAdd.shown ? nil : v } }),
-                    height: 40, fontSize: 13
-                )
-                .padding(.horizontal, 16)
-                .accessibilityIdentifier("showSettings.newEpisodes")
+                if store.queueOrder == .manual {
+                    PoddleSegmented(
+                        options: AutoAdd.choices.map { ($0, $0.choiceLabel) },
+                        selection: Binding(get: { r.autoAdd.value.shown }, set: { v in update { $0.autoAdd = v == g.autoAdd.shown ? nil : v } }),
+                        height: 40, fontSize: 13
+                    )
+                    .padding(.horizontal, 16)
+                    .accessibilityIdentifier("showSettings.newEpisodes")
+                } else {
+                    PoddleSegmented(
+                        options: [(true, "Add to Up Next"), (false, "Don't add")],
+                        selection: Binding(
+                            get: { r.autoAdd.value.shown != .dontAdd },
+                            set: { add in
+                                update { s in
+                                    let globalAdds = g.autoAdd.shown != .dontAdd
+                                    if add {
+                                        s.autoAdd = globalAdds ? nil : .upNextBottom
+                                    } else {
+                                        s.autoAdd = globalAdds ? .dontAdd : nil
+                                    }
+                                }
+                            }
+                        ),
+                        height: 40, fontSize: 13
+                    )
+                    .padding(.horizontal, 16)
+                    .accessibilityIdentifier("showSettings.newEpisodes")
+                }
                 Text(newEpisodesExplanation)
                     .font(.text(12.5)).foregroundStyle(Palette.ink2)
                     .frame(maxWidth: .infinity, alignment: .leading)

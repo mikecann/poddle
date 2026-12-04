@@ -332,12 +332,15 @@ export default defineSchema({
     docId: v.string(),
     /** For queue items: the episode, so a stale replayed add can be ignored. */
     episodeId: v.optional(v.id("episodes")),
+    /** For queue items: true when the removed row was the pinned playing head, so older offline pins lose to it. */
+    wasPinned: v.optional(v.boolean()),
     /** Client time of the delete. */
     deletedAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_user_updatedAt", ["userId", "updatedAt"])
-    .index("by_user_table_episode", ["userId", "table", "episodeId"]),
+    .index("by_user_table_episode", ["userId", "table", "episodeId"])
+    .index("by_user_wasPinned_deletedAt", ["userId", "wasPinned", "deletedAt"]),
 
   podcastSettings: defineTable({
     userId: vOwner,

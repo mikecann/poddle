@@ -55,12 +55,19 @@ extension PoddleStore {
                 perform(.savePosition(episodeId: id, position: old.position, device: old.positionDevice ?? deviceId))
             }
         }
+        let activePinned = snapshot.queue.first(where: \.pinned)?.episodeId
         for (index, id) in point.queue.enumerated() where point.states[id] != nil && !snapshot.isQueued(id) {
-            if id == point.pinnedEpisodeId {
+            if id == point.pinnedEpisodeId && (activePinned == nil || activePinned == id) {
                 perform(.enqueue(episodeId: id, position: .top))
             } else {
                 reinsert(id, at: index, in: point.queue)
             }
+        }
+        // If the previously playing episode was already re-queued unpinned before Undo was tapped
+        // (and playback hasn't moved on to another pinned episode), restore its pin too.
+        if let pinnedId = point.pinnedEpisodeId, point.states[pinnedId] != nil,
+           snapshot.isQueued(pinnedId), snapshot.queue.first(where: \.pinned) == nil {
+            perform(.promotePlayingHead(episodeId: pinnedId))
         }
     }
 

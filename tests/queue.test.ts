@@ -462,6 +462,21 @@ describe("Queue order and priority shows", () => {
     expect(q[0]!.item.episodeId).toBe(tech.episodeIds[0]);
     expect(q[0]!.item.pinned).toBe(true);
     expect(q.filter((r) => r.item.pinned)).toHaveLength(1);
+
+    // Even if iPad then removes `tech-old` at 10:06 while it keeps playing, an older offline pin
+    // from 10:00 still loses to the removed pinned head's tombstone.
+    await t.mutation(api.queue.remove, { episodeId: tech.episodeIds[0]!, at: at(60) });
+    expect(
+      await t.mutation(api.queue.move, {
+        episodeId: playingShow.episodeIds[0]!,
+        afterEpisodeId: null,
+        pin: true,
+        at: at(42),
+      }),
+    ).toBe(false);
+    const afterDelete = await t.query(api.queue.upNext, {});
+    expect(afterDelete.some((r) => r.item.pinned)).toBe(false);
+    expect(afterDelete[0]!.item.episodeId).toBe(news.episodeIds[1]);
   });
 
   test("pinning via queue:move promotes an existing item without resurrecting a removed one", async () => {

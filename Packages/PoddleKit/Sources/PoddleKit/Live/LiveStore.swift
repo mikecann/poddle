@@ -816,7 +816,7 @@ public actor LiveStore: PoddleDataSource {
 
         case let .reorderPriorityShows(ids):
             let real = ids.filter { !isLocal($0) }
-            return [OutboxCall("settings:updateGlobal", ["patch": ["priorityPodcastIds": .array(real.map(JSONValue.string))], "at": at])]
+            return [OutboxCall("settings:reorderPriorityShows", ["podcastIds": .array(real.map(JSONValue.string)), "at": at])]
 
         case let .updatePodcastSettings(s):
             guard !isLocal(s.podcastId) else { return [] }

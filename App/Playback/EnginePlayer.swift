@@ -182,9 +182,7 @@ final class EnginePlayer: PoddlePlayer {
             if let next = store.queue.first { play(next.id) }
             return
         }
-        if store.snapshot.queue.first(where: { $0.episodeId == id })?.pinned == false {
-            store.promotePlayingHead(id)
-        }
+        pinIfUnpinned(id)
         if engine.item == nil {
             playWhenLoaded = true
         } else {
@@ -192,6 +190,14 @@ final class EnginePlayer: PoddlePlayer {
             engine.play()
         }
         wasPlaying = true
+    }
+
+    /// Pins a queued episode when playback starts (including via Lock Screen / Control Centre /
+    /// AirPods / shake-to-restart, which call `engine.play()` directly).
+    private func pinIfUnpinned(_ id: String) {
+        if store.snapshot.queue.first(where: { $0.episodeId == id })?.pinned == false {
+            store.promotePlayingHead(id)
+        }
     }
 
     func pause() {
@@ -333,6 +339,8 @@ final class EnginePlayer: PoddlePlayer {
         if let id = currentEpisodeId, engine.item == nil { adoptNewerPosition(id) }
         guard let id = currentEpisodeId, engine.item?.id == id else { return }
 
+        // Started from the lock screen, Control Centre, AirPods or shake-to-restart: pin if unpinned.
+        if !wasPlaying && engine.isPlaying { pinIfUnpinned(id) }
         // Paused from the lock screen, AirPods or an interruption: save where it stopped.
         if wasPlaying && !engine.isPlaying { savePosition() }
         wasPlaying = engine.isPlaying

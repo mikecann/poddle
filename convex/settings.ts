@@ -152,6 +152,43 @@ export const removePriorityShow = userMutation({
   },
 });
 
+/**
+ * Pure permutation of the existing priority shortlist: never adds shows that were removed on
+ * another device and never drops shows that were added (or temporarily unfollowed for Undo).
+ */
+export const reorderPriorityShows = userMutation({
+  args: { podcastIds: v.array(v.id("podcasts")), at: v.number() },
+  returns: v.boolean(),
+  handler: async (ctx, { podcastIds, at: sent }) => {
+    const at = clientAt(sent);
+    const existing = await globalSettingsDoc(ctx);
+    const fieldTimes = existing?.fieldTimes ?? {};
+    const orderKey = "priorityPodcastIdsOrder";
+    if (at < (fieldTimes[orderKey] ?? 0)) return false;
+    const current = existing?.priorityPodcastIds ?? [];
+    const currentSet = new Set(current);
+    const next: Id<"podcasts">[] = [];
+    const seen = new Set<string>();
+    for (const id of podcastIds) {
+      if (currentSet.has(id) && !seen.has(id)) {
+        next.push(id);
+        seen.add(id);
+      }
+    }
+    for (const id of current) {
+      if (!seen.has(id)) {
+        next.push(id);
+        seen.add(id);
+      }
+    }
+    const times = { ...fieldTimes, [orderKey]: at };
+    const now = Date.now();
+    if (existing) await ctx.db.patch("globalSettings", existing._id, { priorityPodcastIds: next, fieldTimes: times, updatedAt: now });
+    else await ctx.db.insert("globalSettings", { userId: ctx.userId, priorityPodcastIds: next, fieldTimes: times, updatedAt: now });
+    return true;
+  },
+});
+
 /** Change a show's overrides. A value sets it; null resets it to "use default". */
 export const updatePodcast = userMutation({
   args: { podcastId: v.id("podcasts"), patch: podcastSettingsPatch, at: v.number() },

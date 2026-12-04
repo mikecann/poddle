@@ -28,16 +28,17 @@ struct RootView: View {
         .modifier(MobileDownloadPrompt())
         .modifier(CompanionDirector())
         .modifier(ReviewPromptDirector())
-        // Up Next (or its live order) changed: keep an unstarted preloaded episode in sync with the
-        // live head, download what's coming, and clean up what's done.
+        // Up Next (or its live order) changed: keep a paused unpinned mini-player head in sync
+        // with the live head, download what's coming, and clean up what's done.
         .onChange(of: store.queue.map(\.id)) { _, queue in
             if let head = queue.first {
                 let current = player.currentEpisodeId
                 let isCurrentPinned = current.flatMap { id in store.snapshot.queue.first { $0.episodeId == id }?.pinned } ?? false
-                let hasStarted = current.map { store.snapshot.state($0).position > 0 } ?? false
-                if current == nil || (!player.isPlaying && !isCurrentPinned && !hasStarted && current != head) {
+                if current == nil || (!player.isPlaying && !isCurrentPinned && current != head) {
                     player.load(head)
                 }
+            } else if !player.isPlaying, let current = player.currentEpisodeId, store.snapshot.state(current).position <= 0 {
+                player.unload()
             }
             AppServices.current?.runHousekeeping()
         }
