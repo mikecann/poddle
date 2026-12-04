@@ -303,8 +303,9 @@ final class EnginePlayer: PoddlePlayer {
         store.savePosition(id, 0)
         engine.unload()
         if let next {
-            store.moveToTop(next.id)
-            playWhenLoaded = advance && store.global.autoAdvance
+            let willPlay = advance && store.global.autoAdvance
+            if willPlay { store.promotePlayingHead(next.id) }
+            playWhenLoaded = willPlay
             load(next.id, position: nil, smartSaved: 0)
         } else {
             loadGeneration += 1

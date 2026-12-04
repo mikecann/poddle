@@ -220,10 +220,10 @@ The first item is what's playing. Order keys are computed on the server.
 
 | Function | Kind | Args | Returns / behaviour |
 |---|---|---|---|
-| `queue:upNext` | query | – | `[{ item: QueueItem, row: EpisodeRow }]` in play order. In `newestFirst` / `oldestFirst` mode (`globalSettings.queueOrder`), the playing head stays first and everything after it is ordered by `priorityPodcastIds` rank (subscribed shows only) then `pubDate`, with `orderKey` breaking ties. |
+| `queue:upNext` | query | – | `[{ item: QueueItem, row: EpisodeRow }]` in play order. In `newestFirst` / `oldestFirst` mode (`globalSettings.queueOrder`), an episode explicitly pinned as playing (`pinned: true`, set by `playNow` / `position: "top"` or `queue:move` with `pin: true`) stays at index 0; everything else is ordered by `priorityPodcastIds` rank (subscribed shows only) then `datedAt(episode, now)`, with `orderKey` breaking ties. |
 | `queue:add` | mutation | `episodeId`, `position: "top" \| "next" \| "bottom"`, `at` | `Bool` applied. `next` = straight after the first (playing) item. Moves the item if it's already queued. Removes it from the Inbox. |
-| `queue:playNow` | mutation | `episodeId`, `at` | `Bool`. Moves it to the top; the old first item becomes second. |
-| `queue:move` | mutation | `episodeId`, `afterEpisodeId: Id \| null`, `beforeEpisodeId?: Id \| null`, `at` | `Bool`. Places it directly after `afterEpisodeId` (null = top). If that neighbour has left the queue, directly before `beforeEpisodeId`. For a drag, send both neighbours from what the user saw. |
+| `queue:playNow` | mutation | `episodeId`, `at` | `Bool`. Moves it to the top and pins it as playing; the old first item becomes second. |
+| `queue:move` | mutation | `episodeId`, `afterEpisodeId: Id \| null`, `beforeEpisodeId?: Id \| null`, `pin?: Bool`, `at` | `Bool`. Places it directly after `afterEpisodeId` (null = top). If that neighbour has left the queue, directly before `beforeEpisodeId`. For a drag, send both neighbours from what the user saw. `pin: true` pins the moved item as playing without ever recreating a removed row. |
 | `queue:remove` | mutation | `episodeId`, `at` | `Bool` removed |
 | `queue:clear` | mutation | `at` | `Int` removed. Only removes items added or moved at or before `at`. |
 

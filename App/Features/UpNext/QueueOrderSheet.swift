@@ -283,7 +283,7 @@ struct QueueOrderSheet: View {
                 id: "queueOrder.add.\(show.id)",
                 tint: Palette.tomato,
                 fill: Palette.blush,
-                disabled: false
+                disabled: !store.canPrioritizeShow(show.id)
             ) {
                 withAnimation(.snappy) { store.addPriorityShow(show.id) }
             }

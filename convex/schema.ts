@@ -311,6 +311,8 @@ export default defineSchema({
     episodeId: v.id("episodes"),
     podcastId: v.id("podcasts"),
     orderKey: v.string(),
+    /** True on the item explicitly playing/loaded at the head so live sorting keeps it first. */
+    pinned: v.optional(v.boolean()),
     addedAt: v.number(),
     addedBy: vQueueAddedBy,
     /** Client time of the last add or move, for LWW against stale replays. */

@@ -172,7 +172,7 @@ public final class MockPlayer: PoddlePlayer {
         let stopHere = sleepTimer == .endOfEpisode
         if stopHere { sleepTimer = .off }
         if store.global.autoAdvance, !stopHere, let next {
-            store.moveToTop(next.id)
+            store.promotePlayingHead(next.id)
             load(next.id, position: nil, smartSaved: 0)
             isPlaying = true
         } else {

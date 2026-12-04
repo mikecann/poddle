@@ -63,7 +63,7 @@ struct EpisodeDoc: Decodable, Sendable {
             pubDate: pubDate ?? firstSeenAt ?? 0, duration: duration, showNotesHTML: summary ?? "",
             chaptersURL: chaptersUrl,
             transcripts: (transcripts ?? []).map { TranscriptRef(url: $0.url, type: $0.type, lang: $0.language, rel: $0.rel) },
-            artworkURL: artworkUrl, isGhost: isGhost ?? false
+            artworkURL: artworkUrl, isGhost: isGhost ?? false, firstSeenAt: firstSeenAt
         )
     }
 }
@@ -101,9 +101,13 @@ struct QueueItemDoc: Decodable, Sendable {
     var orderKey: String
     var addedAt: Double
     var addedBy: String
+    var pinned: Bool?
 
     var model: QueueItem {
-        QueueItem(id: _id, episodeId: episodeId, orderKey: orderKey, addedAt: addedAt, addedBy: QueueAddedBy(rawValue: addedBy) ?? .manual)
+        QueueItem(
+            id: _id, episodeId: episodeId, orderKey: orderKey, addedAt: addedAt,
+            addedBy: QueueAddedBy(rawValue: addedBy) ?? .manual, pinned: pinned ?? false
+        )
     }
 }
 

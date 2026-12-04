@@ -28,8 +28,8 @@ struct RootView: View {
         .modifier(MobileDownloadPrompt())
         .modifier(CompanionDirector())
         .modifier(ReviewPromptDirector())
-        // Up Next changed: download what's coming, clean up what's done.
-        .onChange(of: store.snapshot.queue.map(\.episodeId)) { _, queue in
+        // Up Next (or its live order) changed: download what's coming, clean up what's done.
+        .onChange(of: store.queue.map(\.id)) { _, queue in
             // First launch with no cache: the queue arrives after the player was set up.
             if player.currentEpisodeId == nil, let head = queue.first { player.load(head) }
             AppServices.current?.runHousekeeping()

@@ -187,7 +187,7 @@ struct EpisodeActions {
             if store.queueOrder == .manual {
                 Button { moveToTopOfUpNext(id) } label: { Label("Move to top", systemImage: "arrow.up.to.line") }
                 Button { store.moveToBottom(id) } label: { Label("Move to bottom", systemImage: "arrow.down.to.line") }
-            } else {
+            } else if store.canPrioritizeShow(item.podcast.id) {
                 let isPriority = store.priorityRank(for: item.podcast.id) != nil
                 Button {
                     withAnimation { store.togglePriorityShow(item.podcast.id) }
@@ -201,8 +201,12 @@ struct EpisodeActions {
             Button { removeFromUpNext(item) } label: { Label("Remove from Up Next", systemImage: "minus.circle") }
         case .podcast, .detail:
             if !item.isQueued {
-                Button { store.playNext(id) } label: { Label("Queue next", systemImage: "text.line.first.and.arrowtriangle.forward") }
-                Button { store.queueLast(id) } label: { Label("Queue last", systemImage: "text.line.last.and.arrowtriangle.forward") }
+                if store.queueOrder == .manual {
+                    Button { store.playNext(id) } label: { Label("Queue next", systemImage: "text.line.first.and.arrowtriangle.forward") }
+                    Button { store.queueLast(id) } label: { Label("Queue last", systemImage: "text.line.last.and.arrowtriangle.forward") }
+                } else {
+                    Button { store.queueLast(id) } label: { Label("Add to Up Next", systemImage: "plus.circle") }
+                }
             } else {
                 Button { removeFromUpNext(item) } label: { Label("Remove from Up Next", systemImage: "minus.circle") }
             }

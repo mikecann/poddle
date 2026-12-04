@@ -98,7 +98,9 @@ struct PodcastView: View {
                 .swipeRow(
                     leading: SwipeEdge(
                         short: .upNext("Add to Up Next") { store.queueLast(item.id) },
-                        long: SwipeAction(title: "Play next", systemImage: "text.line.first.and.arrowtriangle.forward", fill: Fills.actionTomato) { store.playNext(item.id) }
+                        long: store.queueOrder == .manual
+                            ? SwipeAction(title: "Play next", systemImage: "text.line.first.and.arrowtriangle.forward", fill: Fills.actionTomato) { store.playNext(item.id) }
+                            : nil
                     ),
                     trailing: item.state.played
                         ? SwipeEdge(short: SwipeAction(title: "Unplayed", systemImage: "circle", fill: Fills.actionInk) { store.markUnplayed(item.id) })

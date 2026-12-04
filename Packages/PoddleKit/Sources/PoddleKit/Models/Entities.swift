@@ -70,18 +70,27 @@ public struct Episode: Codable, Sendable, Hashable, Identifiable {
     public var transcripts: [TranscriptRef]
     public var artworkURL: String?
     public var isGhost: Bool
+    public var firstSeenAt: Millis?
 
     public init(
         id: String, podcastId: String, guid: String? = nil, enclosureURL: String,
         enclosureType: String = "audio/mpeg", enclosureLength: Double? = nil, title: String,
         pubDate: Millis, duration: Double?, showNotesHTML: String = "", chaptersURL: String? = nil,
-        transcripts: [TranscriptRef] = [], artworkURL: String? = nil, isGhost: Bool = false
+        transcripts: [TranscriptRef] = [], artworkURL: String? = nil, isGhost: Bool = false,
+        firstSeenAt: Millis? = nil
     ) {
         self.id = id; self.podcastId = podcastId; self.guid = guid ?? id; self.enclosureURL = enclosureURL
         self.enclosureType = enclosureType; self.enclosureLength = enclosureLength; self.title = title
         self.pubDate = pubDate; self.duration = duration; self.showNotesHTML = showNotesHTML
         self.chaptersURL = chaptersURL; self.transcripts = transcripts; self.artworkURL = artworkURL
-        self.isGhost = isGhost
+        self.isGhost = isGhost; self.firstSeenAt = firstSeenAt
+    }
+
+    /// Publication date for "newest/oldest" ordering at `now`, matching backend `datedAt`
+    /// (`convex/lib/ingest.ts`): a date more than a day ahead (a typo'd year) falls back to
+    /// `firstSeenAt` so it doesn't stay pinned as newest forever.
+    public func effectivePubDate(now: Millis) -> Millis {
+        pubDate > now + 86_400_000 ? (firstSeenAt ?? 0) : pubDate
     }
 }
 
@@ -122,9 +131,22 @@ public struct QueueItem: Codable, Sendable, Hashable, Identifiable {
     public var orderKey: String
     public var addedAt: Millis
     public var addedBy: QueueAddedBy
+    /// True when this episode is explicitly pinned as currently playing at the head of Up Next.
+    public var pinned: Bool
 
-    public init(id: String, episodeId: String, orderKey: String, addedAt: Millis, addedBy: QueueAddedBy = .manual) {
-        self.id = id; self.episodeId = episodeId; self.orderKey = orderKey; self.addedAt = addedAt; self.addedBy = addedBy
+    public init(id: String, episodeId: String, orderKey: String, addedAt: Millis, addedBy: QueueAddedBy = .manual, pinned: Bool = false) {
+        self.id = id; self.episodeId = episodeId; self.orderKey = orderKey; self.addedAt = addedAt
+        self.addedBy = addedBy; self.pinned = pinned
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        episodeId = try c.decode(String.self, forKey: .episodeId)
+        orderKey = try c.decode(String.self, forKey: .orderKey)
+        addedAt = try c.decode(Millis.self, forKey: .addedAt)
+        addedBy = try c.decode(QueueAddedBy.self, forKey: .addedBy)
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
     }
 }
 

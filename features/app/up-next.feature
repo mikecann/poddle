@@ -46,4 +46,4 @@ Feature: Up Next
   Scenario: Sort Up Next by priority shows and newest first
     When they set the queue order to "Newest first" and prioritize "Evening Echoes"
     Then Up Next lists "Dusk", "Commute in D" then "Breakfast in C"
-    And Up Next on the server is "Sunrise in A", "Dusk", "Commute in D" and "Breakfast in C"
+    And Up Next on the server is "Dusk", "Commute in D", "Breakfast in C" and "Sunrise in A"

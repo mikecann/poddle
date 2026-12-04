@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { userMutation, userQuery } from "./lib/auth";
+import { datedAt } from "./lib/ingest";
 import { addToQueue, clearQueue, moveInQueue, orderedQueue, removeFromQueue } from "./lib/queue";
 import { sortQueueEntries } from "./lib/queueOrder";
 import { showCache } from "./lib/library";
@@ -20,6 +21,7 @@ export const upNext = userQuery({
     const items = await orderedQueue(ctx);
     const show = showCache(ctx);
     const global = resolveGlobalSettings(await globalSettingsDoc(ctx));
+    const now = Date.now();
     const entries = [];
     for (const item of items) {
       const episode = await ctx.db.get(item.episodeId);
@@ -30,7 +32,8 @@ export const upNext = userQuery({
       entries.push({
         item,
         row,
-        publishedAt: episode.pubDate ?? episode.firstSeenAt ?? 0,
+        // Cap typo'd future years (same rule as `keepLatest` and feed ingest).
+        publishedAt: datedAt(episode, now) ?? episode.firstSeenAt ?? 0,
         subscribed: podcast?.subscribed ?? false,
       });
     }
@@ -81,11 +84,12 @@ export const move = userMutation({
     episodeId: v.id("episodes"),
     afterEpisodeId: v.union(v.id("episodes"), v.null()),
     beforeEpisodeId: v.optional(v.union(v.id("episodes"), v.null())),
+    pin: v.optional(v.boolean()),
     at: v.number(),
   },
   returns: v.boolean(),
-  handler: async (ctx, { episodeId, afterEpisodeId, beforeEpisodeId, at }) => {
-    return await moveInQueue(ctx, episodeId, afterEpisodeId, beforeEpisodeId, clientAt(at));
+  handler: async (ctx, { episodeId, afterEpisodeId, beforeEpisodeId, pin, at }) => {
+    return await moveInQueue(ctx, episodeId, afterEpisodeId, beforeEpisodeId, clientAt(at), pin ?? false);
   },
 });
 

@@ -731,6 +731,12 @@ public actor LiveStore: PoddleDataSource {
                 "episodeId": .string(episodeId), "afterEpisodeId": JSONValue(after), "beforeEpisodeId": JSONValue(before), "at": at,
             ])]
 
+        case let .promotePlayingHead(episodeId):
+            let firstOther = base.queue.first { $0.episodeId != episodeId }?.episodeId
+            return [OutboxCall("queue:move", [
+                "episodeId": .string(episodeId), "afterEpisodeId": .null, "beforeEpisodeId": JSONValue(firstOther), "pin": .bool(true), "at": at,
+            ])]
+
         case let .removeFromQueue(episodeId):
             return [OutboxCall("queue:remove", ["episodeId": .string(episodeId), "at": at])]
 
@@ -796,6 +802,13 @@ public actor LiveStore: PoddleDataSource {
                 guard !isLocal(podcastId) else { return [] }
                 return [OutboxCall("settings:updatePodcast", ["podcastId": .string(podcastId), "patch": patch, "at": at])]
             }
+
+        case let .setQueueOrder(order):
+            return [OutboxCall("settings:updateGlobal", ["patch": ["queueOrder": .string(order.rawValue)], "at": at])]
+
+        case let .setPriorityPodcastIds(ids):
+            let real = ids.filter { !isLocal($0) }
+            return [OutboxCall("settings:updateGlobal", ["patch": ["priorityPodcastIds": .array(real.map(JSONValue.string))], "at": at])]
 
         case let .updatePodcastSettings(s):
             guard !isLocal(s.podcastId) else { return [] }

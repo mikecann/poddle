@@ -54,6 +54,8 @@ public enum Mutation: Codable, Sendable, Hashable {
     case enqueue(episodeId: String, position: QueuePosition)
     /// Puts an episode between two neighbours (either may be nil for an end).
     case moveQueueItem(episodeId: String, after: String?, before: String?)
+    /// Moves an already-queued episode to the head and pins it as playing; never re-adds if removed.
+    case promotePlayingHead(episodeId: String)
     case removeFromQueue(episodeId: String)
     case clearQueue(keeping: String?)
     case setArchived(episodeId: String, Bool)
@@ -66,6 +68,8 @@ public enum Mutation: Codable, Sendable, Hashable {
     case subscribe(SubscribeRequest)
     case unsubscribe(podcastId: String)
     case setSpeed(Double, scope: SpeedScope)
+    case setQueueOrder(QueueOrder)
+    case setPriorityPodcastIds([String])
     case updatePodcastSettings(PodcastSettings)
     case updateGlobalSettings(GlobalSettings)
     // Device-side records that ride the live outbox but don't change the library.
@@ -95,10 +99,22 @@ extension LibrarySnapshot {
             // Already sitting between them: keep the key so re-applying is a no-op.
             if (lo.map { item.orderKey > $0 } ?? true) && (hi.map { item.orderKey < $0 } ?? true),
                neighbours(of: item.orderKey) == (after, before) {
+                if after != nil { item.pinned = false }
                 queue.insert(item, at: idx)
                 return
             }
+            if after != nil { item.pinned = false }
             item.orderKey = OrderKey.between(lo, hi)
+            insertSorted(item)
+
+        case let .promotePlayingHead(episodeId):
+            guard let idx = queue.firstIndex(where: { $0.episodeId == episodeId }) else { return }
+            var item = queue.remove(at: idx)
+            for i in queue.indices { queue[i].pinned = false }
+            item.pinned = true
+            if idx != 0 {
+                item.orderKey = OrderKey.between(nil, queue.first?.orderKey)
+            }
             insertSorted(item)
 
         case let .removeFromQueue(episodeId):
@@ -180,6 +196,12 @@ extension LibrarySnapshot {
                 podcastSettings[podcastId] = s
             }
 
+        case let .setQueueOrder(order):
+            global.queueOrder = order
+
+        case let .setPriorityPodcastIds(ids):
+            global.priorityPodcastIds = ids
+
         case let .updatePodcastSettings(settings):
             podcastSettings[settings.podcastId] = settings
 
@@ -230,19 +252,25 @@ extension LibrarySnapshot {
         let existing = queue.firstIndex { $0.episodeId == episodeId }
         // Already where it was asked to go: nothing to do.
         switch position {
-        case .top where existing == 0: return
-        case .next where existing == 1 || (existing == 0 && queue.count == 1): return
-        case .last where existing == queue.count - 1 && existing != nil: return
+        case .top where existing == 0 && queue[0].pinned: return
+        case .next where existing == 1 || (existing == 0 && queue.count == 1 && !queue[0].pinned): return
+        case .last where existing == queue.count - 1 && existing != nil && !queue[existing!].pinned: return
         default: break
         }
         var item = existing.map { queue.remove(at: $0) }
             ?? QueueItem(id: newId(), episodeId: episodeId, orderKey: "", addedAt: now, addedBy: .manual)
         switch position {
-        case .top: item.orderKey = OrderKey.between(nil, queue.first?.orderKey)
+        case .top:
+            for i in queue.indices { queue[i].pinned = false }
+            item.pinned = true
+            item.orderKey = OrderKey.between(nil, queue.first?.orderKey)
         case .next:
+            item.pinned = false
             if queue.isEmpty { item.orderKey = OrderKey.between(nil, nil) }
             else { item.orderKey = OrderKey.between(queue[0].orderKey, queue.count > 1 ? queue[1].orderKey : nil) }
-        case .last: item.orderKey = OrderKey.between(queue.last?.orderKey, nil)
+        case .last:
+            item.pinned = false
+            item.orderKey = OrderKey.between(queue.last?.orderKey, nil)
         }
         insertSorted(item)
         update(episodeId, now: now) {

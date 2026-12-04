@@ -83,6 +83,15 @@ async function keyFor(ctx: QueryCtx, position: QueuePosition, exclude?: Id<"queu
   return keyBetween(first.orderKey, second?.orderKey ?? null);
 }
 
+async function clearOtherPinned(ctx: MutationCtx, keepId: Id<"queueItems"> | null, now: number) {
+  const items = await orderedQueue(ctx);
+  for (const item of items) {
+    if (item.pinned && item._id !== keepId) {
+      await ctx.db.patch("queueItems", item._id, { pinned: undefined, updatedAt: now });
+    }
+  }
+}
+
 /** Add an episode to Up Next, or move it if it's already there. Returns false if the op was stale. */
 export async function addToQueue(
   ctx: MutationCtx,
@@ -97,27 +106,34 @@ export async function addToQueue(
   if (existing && existing.orderUpdatedAt > at) return false;
   const orderKey = await keyFor(ctx, position, existing?._id);
   const now = Date.now();
+  const pinned = position === "top" ? true : undefined;
+  let itemId: Id<"queueItems">;
   if (existing) {
-    await ctx.db.patch(existing._id, { orderKey, orderUpdatedAt: at, updatedAt: now });
+    itemId = existing._id;
+    await ctx.db.patch("queueItems", existing._id, { orderKey, pinned, orderUpdatedAt: at, updatedAt: now });
   } else {
     await ensureLibraryRow(ctx, episode.podcastId);
-    await ctx.db.insert("queueItems", {
+    itemId = await ctx.db.insert("queueItems", {
       userId: ctx.userId,
       episodeId: episode._id,
       podcastId: episode.podcastId,
       orderKey,
+      ...(pinned ? { pinned } : {}),
       addedAt: at,
       addedBy,
       orderUpdatedAt: at,
       updatedAt: now,
     });
   }
+  if (pinned) await clearOtherPinned(ctx, itemId, now);
   return true;
 }
 
 /**
  * Place an item directly after `afterEpisodeId` (null = top). If that neighbour
  * has left the queue, fall back to directly before `beforeEpisodeId`.
+ * Pass `pin: true` (when auto-advancing) to pin the moved item as playing without
+ * ever recreating a row that was removed on another device.
  */
 export async function moveInQueue(
   ctx: MutationCtx,
@@ -125,6 +141,7 @@ export async function moveInQueue(
   afterEpisodeId: Id<"episodes"> | null,
   beforeEpisodeId: Id<"episodes"> | null | undefined,
   at: number,
+  pin = false,
 ): Promise<boolean> {
   const item = await queueItemFor(ctx, episodeId);
   if (!item || item.orderUpdatedAt > at) return false;
@@ -146,18 +163,25 @@ export async function moveInQueue(
     orderKey = await keyFor(ctx, "bottom", item._id);
   }
   if (!orderKey) return false;
-  await ctx.db.patch(item._id, { orderKey, orderUpdatedAt: at, updatedAt: Date.now() });
+  const now = Date.now();
+  const pinnedPatch = pin
+    ? { pinned: true as const }
+    : afterEpisodeId !== null && item.pinned
+      ? { pinned: undefined }
+      : {};
+  await ctx.db.patch("queueItems", item._id, { orderKey, ...pinnedPatch, orderUpdatedAt: at, updatedAt: now });
+  if (pin) await clearOtherPinned(ctx, item._id, now);
   return true;
 }
 
 export async function removeFromQueue(ctx: MutationCtx, episodeId: Id<"episodes">, at: number): Promise<boolean> {
   const item = await queueItemFor(ctx, episodeId);
   if (item && item.orderUpdatedAt > at) return false;
-  if (item) await ctx.db.delete(item._id);
+  if (item) await ctx.db.delete("queueItems", item._id);
   const now = Date.now();
   const tomb = await queueTombstone(ctx, episodeId);
   if (tomb) {
-    await ctx.db.patch(tomb._id, {
+    await ctx.db.patch("deletions", tomb._id, {
       docId: item?._id ?? tomb.docId,
       deletedAt: Math.max(tomb.deletedAt, at),
       updatedAt: now,

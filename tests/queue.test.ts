@@ -284,9 +284,8 @@ describe("Queue order and priority shows", () => {
       [comedy.episodeIds[0]!, "comedy-old"],
       [comedy.episodeIds[1]!, "comedy-new"],
     ]);
-    // Queue in a scrambled manual order with "playing" at the head.
+    // Queue in a scrambled manual order, with "playing" explicitly started (`playNow` pins it).
     const initial = [
-      playingShow.episodeIds[0]!,
       comedy.episodeIds[0]!,
       tech.episodeIds[0]!,
       news.episodeIds[0]!,
@@ -297,6 +296,7 @@ describe("Queue order and priority shows", () => {
     for (const [i, id] of initial.entries()) {
       await t.mutation(api.queue.add, { episodeId: id, position: "bottom", at: at(i + 1) });
     }
+    await t.mutation(api.queue.playNow, { episodeId: playingShow.episodeIds[0]!, at: at(10) });
     return { t, names, news, tech, comedy, playingShow };
   }
 
@@ -398,5 +398,86 @@ describe("Queue order and priority shows", () => {
       "tech-old",
       "comedy-old",
     ]);
+  });
+
+  test("an unpinned queue (ingested into empty queue, or after removing the playing episode) sorts every row", async () => {
+    const t = setup();
+    const hour = 3_600_000;
+    const other = await seedShow(t, 1, { title: "other" });
+    const news = await seedShow(t, 1, { title: "news" });
+    await t.run(async (ctx) => {
+      await ctx.db.patch(other.episodeIds[0]!, { pubDate: BASE - 5 * hour });
+      await ctx.db.patch(news.episodeIds[0]!, { pubDate: BASE - 1 * hour });
+    });
+    const names = new Map<string, string>([
+      [other.episodeIds[0]!, "other"],
+      [news.episodeIds[0]!, "news"],
+    ]);
+    await t.mutation(api.settings.updateGlobal, {
+      at: at(1),
+      patch: { queueOrder: "newestFirst", priorityPodcastIds: [news.podcastId] },
+    });
+    // Non-priority arrives first into an empty queue, then priority arrives second (neither played).
+    await t.mutation(api.queue.add, { episodeId: other.episodeIds[0]!, position: "bottom", at: at(2) });
+    await t.mutation(api.queue.add, { episodeId: news.episodeIds[0]!, position: "bottom", at: at(3) });
+    expect(await order(t, names)).toEqual(["news", "other"]);
+
+    // Playing `other` pins it at the head; removing it unpins and puts `news` back at index 0.
+    await t.mutation(api.queue.playNow, { episodeId: other.episodeIds[0]!, at: at(4) });
+    expect(await order(t, names)).toEqual(["other", "news"]);
+    await t.mutation(api.queue.remove, { episodeId: other.episodeIds[0]!, at: at(5) });
+    expect(await order(t, names)).toEqual(["news"]);
+  });
+
+  test("pinning via queue:move promotes an existing item without resurrecting a removed one", async () => {
+    const { t, names, news, playingShow } = await multiShowFixture();
+    await t.mutation(api.settings.updateGlobal, {
+      at: at(20),
+      patch: { queueOrder: "newestFirst", priorityPodcastIds: [news.podcastId] },
+    });
+    // Remove `news-new` on another device, then a stale offline auto-advance tries to pin it.
+    await t.mutation(api.queue.remove, { episodeId: news.episodeIds[1]!, at: at(21) });
+    expect(
+      await t.mutation(api.queue.move, {
+        episodeId: news.episodeIds[1]!,
+        afterEpisodeId: null,
+        pin: true,
+        at: at(22),
+      }),
+    ).toBe(false);
+    expect(await order(t, names)).not.toContain("news-new");
+
+    // Pinning an item still in the queue promotes it to index 0 and unpins the previous head.
+    expect(
+      await t.mutation(api.queue.move, {
+        episodeId: news.episodeIds[0]!,
+        afterEpisodeId: null,
+        pin: true,
+        at: at(23),
+      }),
+    ).toBe(true);
+    const result = await order(t, names);
+    expect(result[0]).toBe("news-old");
+    // Old playing head is no longer pinned and sorts by date among other shows.
+    expect(result.indexOf("playing")).toBeGreaterThan(1);
+    expect(playingShow.episodeIds[0]).toBeDefined();
+  });
+
+  test("typo'd future pubDate falls back to firstSeenAt so it doesn't stick at the top of newestFirst", async () => {
+    const t = setup();
+    const show = await seedShow(t, 2, { title: "daily" });
+    const now = Date.now();
+    await t.run(async (ctx) => {
+      await ctx.db.patch(show.episodeIds[0]!, { pubDate: Date.UTC(2099, 0, 1), firstSeenAt: now - 10 * 86_400_000 });
+      await ctx.db.patch(show.episodeIds[1]!, { pubDate: now - 3_600_000, firstSeenAt: now - 3_600_000 });
+    });
+    const names = new Map<string, string>([
+      [show.episodeIds[0]!, "typo-2099"],
+      [show.episodeIds[1]!, "today"],
+    ]);
+    await t.mutation(api.queue.add, { episodeId: show.episodeIds[0]!, position: "bottom", at: at(1) });
+    await t.mutation(api.queue.add, { episodeId: show.episodeIds[1]!, position: "bottom", at: at(2) });
+    await t.mutation(api.settings.updateGlobal, { at: at(3), patch: { queueOrder: "newestFirst" } });
+    expect(await order(t, names)).toEqual(["today", "typo-2099"]);
   });
 });
