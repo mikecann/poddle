@@ -606,6 +606,18 @@ export default defineSchema({
     .index("by_user_month_podcast", ["userId", "month", "podcastId"])
     .index("by_user_podcast_month", ["userId", "podcastId", "month"]),
 
+  /** Per show per local year, summed like `statsShowMonths`, so a year's top shows read one row per show. */
+  statsShowYears: defineTable({
+    userId: v.id("users"),
+    year: v.string(), // local YYYY
+    podcastId: v.id("podcasts"),
+    wall: v.number(),
+    content: v.number(),
+    speedSaved: v.number(),
+    smartSaved: v.number(),
+    sessions: v.number(),
+  }).index("by_user_year_podcast", ["userId", "year", "podcastId"]),
+
   episodeTotals: defineTable({
     userId: vOwner,
     episodeId: v.id("episodes"),
@@ -653,6 +665,8 @@ export default defineSchema({
     rollupsReady: v.boolean(),
     /** Years touched by session writes while a backfill is in progress (`rollupsReady === false`). */
     backfillDirtyYears: v.optional(v.array(v.string())),
+    /** True once `statsShowYears` holds all of this person's history (`migrations:backfillShowYears`). */
+    showYearsReady: v.optional(v.boolean()),
   }).index("by_user", ["userId"]),
 
   /** Someone's own Exa key for "For you", encrypted (suggestionsActions.ts). Never sent back or synced. */

@@ -130,7 +130,26 @@ async function todayFor(ctx: QueryCtx): Promise<string> {
  * The `limit` shows with the most wall time, plus `listened`: how many shows had
  * any (over half a second) in the period, for year in review's "+ N other shows".
  */
-async function topShows(ctx: QueryCtx, period: Period, startDay: string, endDay: string, limit: number, rollupsReady: boolean) {
+/** A year's per-show rows: one per show heard, rather than one per show per month. */
+async function showYearRows(ctx: QueryCtx, year: string) {
+  const rows: Doc<"statsShowYears">[] = [];
+  for await (const r of ctx.db
+    .query("statsShowYears")
+    .withIndex("by_user_year_podcast", (q) => q.eq("userId", ctx.userId).eq("year", year))) {
+    rows.push(r);
+  }
+  return rows;
+}
+
+async function topShows(
+  ctx: QueryCtx,
+  period: Period,
+  startDay: string,
+  endDay: string,
+  limit: number,
+  rollupsReady: boolean,
+  showYearsReady: boolean,
+) {
   const show = showCache(ctx);
   if (period === "all" && rollupsReady) {
     const totals = await ctx.db
@@ -148,7 +167,9 @@ async function topShows(ctx: QueryCtx, period: Period, startDay: string, endDay:
   }
   const byShow = new Map<Id<"podcasts">, { wall: number; content: number; sessions: number }>();
   const rows =
-    period === "week"
+    period === "year" && showYearsReady
+      ? await showYearRows(ctx, startDay.slice(0, 4))
+      : period === "week"
       ? await ctx.db
           .query("statsShowDays")
           .withIndex("by_user_day_podcast", (q) => q.eq("userId", ctx.userId).gte("day", startDay).lte("day", endDay))
@@ -332,7 +353,7 @@ export async function computeSummary(ctx: QueryCtx, period: Period, anchorDay: s
     for (const m of months) heatmap = heatmap.map((x, i) => x + (m.heatmap[i] ?? 0));
   }
 
-  const shows = await topShows(ctx, period, startDay, endDay, limit, rollupsReady);
+  const shows = await topShows(ctx, period, startDay, endDay, limit, rollupsReady, allTime?.showYearsReady === true);
   let busiestDay: { day: string; wall: number } | null;
   let longest: Streak;
   if (useAllTimeFastPath) {
@@ -497,7 +518,7 @@ export async function computeScreen(ctx: QueryCtx, anchorDay: string | undefined
     endDay,
     totals,
     completion,
-    topShows: (await topShows(ctx, "year", startDay, endDay, 10, rollupsReady)).top,
+    topShows: (await topShows(ctx, "year", startDay, endDay, 10, rollupsReady, allTime?.showYearsReady === true)).top,
     heatmap,
     recentDays: recent.reverse().map((d) => ({ day: d.day, wall: d.wall })),
     currentStreak: await currentStreakFrom(ctx, today),

@@ -758,3 +758,58 @@ export const backfillStatsRollups = internalAction({
     return { users: userIds.length, episodeYears, showTotals };
   },
 });
+
+// ---- Per-show yearly totals (statsShowYears) ----
+//
+// Playback keeps `statsShowYears` up to date from the moment it's deployed, but the rows only
+// hold what was heard since then. This rebuilds each person's rows from `statsShowMonths` in one
+// transaction and marks them ready, so a session landing meanwhile can't be counted twice or lost.
+// Safe to run again.
+//
+//   npx convex run migrations:backfillShowYears
+
+export const backfillShowYearsForUser = internalMutation({
+  args: { userId: v.id("users") },
+  returns: v.object({ rows: v.number(), marked: v.boolean() }),
+  handler: async (ctx, { userId }) => {
+    if (!(await isActiveUser(ctx, userId))) return { rows: 0, marked: false };
+    for await (const row of ctx.db.query("statsShowYears").withIndex("by_user_year_podcast", (q) => q.eq("userId", userId))) {
+      await ctx.db.delete("statsShowYears", row._id);
+    }
+    type Sum = { year: string; podcastId: Id<"podcasts">; wall: number; content: number; speedSaved: number; smartSaved: number; sessions: number };
+    const sums = new Map<string, Sum>();
+    for await (const r of ctx.db.query("statsShowMonths").withIndex("by_user_month_podcast", (q) => q.eq("userId", userId))) {
+      const year = r.month.slice(0, 4);
+      const key = `${year}|${r.podcastId}`;
+      const acc = sums.get(key) ?? { year, podcastId: r.podcastId, wall: 0, content: 0, speedSaved: 0, smartSaved: 0, sessions: 0 };
+      acc.wall = clean(acc.wall + r.wall);
+      acc.content = clean(acc.content + r.content);
+      acc.speedSaved = clean(acc.speedSaved + r.speedSaved);
+      acc.smartSaved = clean(acc.smartSaved + r.smartSaved);
+      acc.sessions += r.sessions;
+      sums.set(key, acc);
+    }
+    for (const acc of sums.values()) await ctx.db.insert("statsShowYears", { userId, ...acc });
+    const allTime = await ctx.db
+      .query("statsAllTime")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .first();
+    if (allTime) await ctx.db.patch("statsAllTime", allTime._id, { showYearsReady: true });
+    return { rows: sums.size, marked: allTime !== null };
+  },
+});
+
+/** Rebuilds `statsShowYears` for every active user. */
+export const backfillShowYears = internalAction({
+  args: {},
+  returns: v.object({ users: v.number(), rows: v.number() }),
+  handler: async (ctx) => {
+    const userIds: Id<"users">[] = await ctx.runQuery(internal.migrations.statsBackfillTargets, {});
+    let rows = 0;
+    for (const userId of userIds) {
+      const r: { rows: number; marked: boolean } = await ctx.runMutation(internal.migrations.backfillShowYearsForUser, { userId });
+      rows += r.rows;
+    }
+    return { users: userIds.length, rows };
+  },
+});

@@ -110,10 +110,15 @@ export async function applySessionToRollups(
     }
     await bumpShowDay(ctx, day, s.podcastId, acc);
   }
+  const years = new Map<string, Acc>();
   for (const [month, acc] of months) {
     await bumpMonth(ctx, month, acc);
     await bumpShowMonth(ctx, month, s.podcastId, acc);
+    const year = get(years, month.slice(0, 4));
+    addInto(year, acc, 1);
+    year.sessions += acc.sessions;
   }
+  for (const [year, acc] of years) await bumpShowYear(ctx, year, s.podcastId, acc);
   if (!defer && maintainExtended) {
     await syncStreakAfterChanges(ctx, beforeQualifies);
   }
@@ -183,6 +188,7 @@ async function ensureExtendedRollupsReady(ctx: MutationCtx, touchedYear: string)
     userId: ctx.userId,
     longestStreakLength: 0,
     rollupsReady: true,
+    showYearsReady: true,
   });
   return true;
 }
@@ -381,6 +387,16 @@ async function bumpShowMonth(ctx: MutationCtx, month: string, podcastId: Id<"pod
   const next = showTotals(doc, acc);
   if (doc) await ctx.db.patch("statsShowMonths", doc._id, next);
   else await ctx.db.insert("statsShowMonths", { userId: ctx.userId, month, podcastId, ...next });
+}
+
+async function bumpShowYear(ctx: MutationCtx, year: string, podcastId: Id<"podcasts">, acc: Acc) {
+  const doc = await ctx.db
+    .query("statsShowYears")
+    .withIndex("by_user_year_podcast", (q) => q.eq("userId", ctx.userId).eq("year", year).eq("podcastId", podcastId))
+    .unique();
+  const next = showTotals(doc, acc);
+  if (doc) await ctx.db.patch("statsShowYears", doc._id, next);
+  else await ctx.db.insert("statsShowYears", { userId: ctx.userId, year, podcastId, ...next });
 }
 
 type Totals = Pick<

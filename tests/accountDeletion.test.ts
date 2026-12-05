@@ -96,6 +96,7 @@ async function seedPerson(t: T, ids: { podcastId: Id<"podcasts">; episodeId: Id<
       await ctx.db.insert("episodeTotals", { userId, episodeId, podcastId, wall: 60, content: 60, sessions: 1 });
       await ctx.db.insert("statsEpisodeYears", { userId, year: `202${i}`, episodeId, podcastId, wall: 60, content: 60, sessions: 1 });
       await ctx.db.insert("statsShowTotals", { userId, podcastId, ...stats });
+      await ctx.db.insert("statsShowYears", { userId, year: `202${i}`, podcastId, ...stats });
       const counts = {
         podcasts: 1, subscribedPodcasts: 1, podcastsProcessed: 0, feedsFailed: 0, episodes: 1, episodesMatched: 0,
         ghostEpisodes: 0, playedEpisodes: 0, inProgressEpisodes: 0, starredEpisodes: 0, sessions: 0,

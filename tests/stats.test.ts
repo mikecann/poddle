@@ -879,3 +879,69 @@ describe("stats:screen", () => {
     }
   });
 });
+
+describe("per-show yearly totals", () => {
+  const unmark = async (t: T, userId: Id<"users">) =>
+    await t.run(async (ctx) => {
+      const allTime = await ctx.db.query("statsAllTime").withIndex("by_user", (q) => q.eq("userId", userId)).unique();
+      await ctx.db.patch("statsAllTime", allTime!._id, { showYearsReady: undefined });
+    });
+
+  test("a year's top shows match the monthly rows, before and after the backfill, and edits stay in step", async () => {
+    const t = setup();
+    const userId = await t.userId();
+    const a = await seedShow(t, 3, { title: "alpha" });
+    const b = await seedShow(t, 2, { title: "bravo" });
+    const c = await seedShow(t, 1, { title: "charlie" });
+    await record(t, { id: "a1", ep: a.episodeIds[0]!, start: syd(2025, 1, 31, 23, 50), mins: 30, rate: 1.5 });
+    await record(t, { id: "b1", ep: b.episodeIds[0]!, start: syd(2025, 6, 3, 9), mins: 50, rate: 1 });
+    await record(t, { id: "c1", ep: c.episodeIds[0]!, start: syd(2025, 12, 31, 23, 40), mins: 40, rate: 2 });
+    await record(t, { id: "a2", ep: a.episodeIds[1]!, start: syd(2024, 3, 3, 9), mins: 25, rate: 1 });
+    // Replacing a session moves its time between shows' rows.
+    await record(t, { id: "b1", ep: b.episodeIds[0]!, start: syd(2025, 6, 3, 9), mins: 70, rate: 1 });
+
+    const fast = await t.query(api.stats.summary, { period: "year", anchorDay: "2025-06-01" });
+    await unmark(t, userId);
+    const slow = await t.query(api.stats.summary, { period: "year", anchorDay: "2025-06-01" });
+    expect(fast.topShows.map((s) => s.podcast.title)).toEqual(["bravo", "alpha", "charlie"]);
+    expect(fast.topShows.length).toBe(slow.topShows.length);
+    fast.topShows.forEach((s, i) => {
+      expect(s.podcast._id).toBe(slow.topShows[i]!.podcast._id);
+      expect(s.wall).toBeCloseTo(slow.topShows[i]!.wall, 6);
+      expect(s.content).toBeCloseTo(slow.topShows[i]!.content, 6);
+      expect(s.sessions).toBe(slow.topShows[i]!.sessions);
+    });
+
+    // Rows written before the table existed are missing until the backfill rebuilds them.
+    await t.run(async (ctx) => {
+      for (const r of await ctx.db.query("statsShowYears").collect()) await ctx.db.delete("statsShowYears", r._id);
+    });
+    expect(await t.mutation(internal.migrations.backfillShowYearsForUser, { userId })).toEqual({ rows: 5, marked: true });
+    const rebuilt = await t.query(api.stats.summary, { period: "year", anchorDay: "2025-06-01" });
+    rebuilt.topShows.forEach((s, i) => expect(s.wall).toBeCloseTo(fast.topShows[i]!.wall, 6));
+    const yir = await t.query(api.stats.yearInReview, { year: 2025, includePrivate: true });
+    expect(yir.otherShowCount).toBe(0);
+    expect(yir.topShows).toHaveLength(3);
+  });
+
+  test("the Stats screen reads yearly per-show rows, not monthly ones, once ready", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(syd(2025, 10, 14, 20));
+    try {
+      const t = setup();
+      const userId = await t.userId();
+      const a = await seedShow(t, 2, { title: "alpha" });
+      await record(t, { id: "s1", ep: a.episodeIds[0]!, start: syd(2025, 3, 2, 8), mins: 20, rate: 1 });
+      await record(t, { id: "s2", ep: a.episodeIds[1]!, start: syd(2025, 10, 14, 8), mins: 20, rate: 1 });
+      const tables = await t.run(async (ctx) => {
+        const r = readTracker(ctx);
+        await computeScreen(asUser(r.ctx, userId), "2025-10-14");
+        return r.tables;
+      });
+      expect(tables).toContain("statsShowYears");
+      expect(tables).not.toContain("statsShowMonths");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
