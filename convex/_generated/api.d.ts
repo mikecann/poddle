@@ -37,6 +37,7 @@ import type * as lib_meta from "../lib/meta.js";
 import type * as lib_opml from "../lib/opml.js";
 import type * as lib_parse from "../lib/parse.js";
 import type * as lib_queue from "../lib/queue.js";
+import type * as lib_queueOrder from "../lib/queueOrder.js";
 import type * as lib_rollups from "../lib/rollups.js";
 import type * as lib_rows from "../lib/rows.js";
 import type * as lib_settings from "../lib/settings.js";
@@ -103,6 +104,7 @@ declare const fullApi: ApiFromModules<{
   "lib/opml": typeof lib_opml;
   "lib/parse": typeof lib_parse;
   "lib/queue": typeof lib_queue;
+  "lib/queueOrder": typeof lib_queueOrder;
   "lib/rollups": typeof lib_rollups;
   "lib/rows": typeof lib_rows;
   "lib/settings": typeof lib_settings;

@@ -9,7 +9,13 @@ struct QueueOrderSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
+    /// Remembers whether Other shows was Newest or Oldest first when toggling Auto → Manual → Auto.
+    @AppStorage("queueOrder.lastAuto") private var lastAutoOrderRaw = QueueOrder.newestFirst.rawValue
 
+    private var isAuto: Bool { store.queueOrder != .manual }
+    private var lastAutoOrder: QueueOrder {
+        QueueOrder(rawValue: lastAutoOrderRaw).flatMap { $0 == .manual ? nil : $0 } ?? .newestFirst
+    }
     private var upNextItems: [EpisodeItem] { store.upNext(excluding: player.currentEpisodeId) }
     private var priorityShows: [Podcast] { store.priorityShows }
     private var otherShows: [Podcast] {
@@ -41,17 +47,23 @@ struct QueueOrderSheet: View {
 
             PoddleSegmented(
                 options: [
-                    (QueueOrder.newestFirst, "Newest first"),
-                    (QueueOrder.oldestFirst, "Oldest first"),
-                    (QueueOrder.manual, "Manual"),
+                    (true, "Auto"),
+                    (false, "Manual"),
                 ],
                 selection: Binding(
-                    get: { store.queueOrder },
-                    set: { store.setQueueOrder($0) }
+                    get: { isAuto },
+                    set: { auto in
+                        if auto {
+                            store.setQueueOrder(lastAutoOrder)
+                        } else {
+                            if store.queueOrder != .manual { lastAutoOrderRaw = store.queueOrder.rawValue }
+                            store.setQueueOrder(.manual)
+                        }
+                    }
                 ),
                 height: 40,
                 fontSize: 13.5,
-                optionId: { "queueOrder.mode.\($0.rawValue)" }
+                optionId: { $0 ? "queueOrder.mode.auto" : "queueOrder.mode.manual" }
             )
             .padding(.horizontal, 16)
             .padding(.bottom, 10)
@@ -60,10 +72,20 @@ struct QueueOrderSheet: View {
                 if store.queueOrder == .manual {
                     manualBody(items)
                 } else {
-                    SectionRule(
-                        title: priority.isEmpty ? "Priority shows" : "Priority shows · \(priority.count)",
-                        tint: Palette.tomato
-                    )
+                    HStack(spacing: 8) {
+                        SectionRule(
+                            title: priority.isEmpty ? "Priority shows" : "Priority shows · \(priority.count)",
+                            tint: Palette.tomato
+                        )
+                        directionPill(
+                            label: store.priorityQueueOrder.label,
+                            id: "queueOrder.priorityOrder",
+                            isPriority: true
+                        ) {
+                            let next: EpisodeOrder = store.priorityQueueOrder == .newestFirst ? .oldestFirst : .newestFirst
+                            withAnimation(.snappy) { store.setPriorityQueueOrder(next) }
+                        }
+                    }
                     .padding(.horizontal, 16)
                     .padding(.top, 6)
                     .padding(.bottom, 4)
@@ -94,12 +116,23 @@ struct QueueOrderSheet: View {
                     }
 
                     if !others.isEmpty {
-                        SectionRule(title: "Other shows · \(store.queueOrder.label)", tint: Palette.ink3)
-                            .padding(.horizontal, 16)
-                            .padding(.top, 14)
-                            .padding(.bottom, 4)
-                            .moveDisabled(true)
-                            .plainListRow()
+                        HStack(spacing: 8) {
+                            SectionRule(title: "Other shows", tint: Palette.ink3)
+                            directionPill(
+                                label: store.queueOrder.label,
+                                id: "queueOrder.otherOrder",
+                                isPriority: false
+                            ) {
+                                let next: QueueOrder = store.queueOrder == .newestFirst ? .oldestFirst : .newestFirst
+                                lastAutoOrderRaw = next.rawValue
+                                withAnimation(.snappy) { store.setQueueOrder(next) }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 14)
+                        .padding(.bottom, 4)
+                        .moveDisabled(true)
+                        .plainListRow()
 
                         ForEach(others) { show in
                             otherRow(show)
@@ -133,6 +166,7 @@ struct QueueOrderSheet: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .animation(.spring(response: 0.32, dampingFraction: 0.85), value: store.queueOrder)
+            .animation(.spring(response: 0.32, dampingFraction: 0.85), value: store.priorityQueueOrder)
             .animation(.spring(response: 0.32, dampingFraction: 0.85), value: priority.map(\.id))
         }
         .poddleSheet(detents: [.medium, .large])
@@ -296,6 +330,33 @@ struct QueueOrderSheet: View {
         .padding(.vertical, 3.5)
         .moveDisabled(true)
         .plainListRow()
+    }
+
+    private func directionPill(label: String, id: String, isPriority: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(label)
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 10.5, weight: .heavy))
+            }
+            .font(.rounded(12, .heavy))
+            .foregroundStyle(isPriority ? Palette.tomato : Palette.ink)
+            .padding(.horizontal, 11)
+            .frame(height: 28)
+            .background {
+                if isPriority {
+                    Capsule().fill(Palette.blush)
+                } else {
+                    Color.clear.raised(Capsule())
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.borderless)
+        .sensoryFeedback(.selection, trigger: label)
+        .accessibilityLabel("\(isPriority ? "Priority shows" : "Other shows") order, \(label)")
+        .accessibilityHint("Double-tap to flip between newest first and oldest first")
+        .accessibilityIdentifier(id)
     }
 
     private func circleAction(

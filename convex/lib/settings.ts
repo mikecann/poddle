@@ -27,6 +27,7 @@ export const vAutoDownload = v.union(
   v.literal("allNew"),
 );
 export const vEpisodeOrder = v.union(v.literal("newestFirst"), v.literal("oldestFirst"));
+export type EpisodeOrder = Infer<typeof vEpisodeOrder>;
 export const vQueueOrder = v.union(
   v.literal("manual"),
   v.literal("newestFirst"),
@@ -83,8 +84,10 @@ export const globalOnlyFields = {
   timeZone: v.string(),
   /** The default for every show's `keepLatestDownloaded`. */
   keepLatest: vKeepLatest,
-  /** How Up Next stays ordered: manually arranged, or kept live by priority shows + pubDate. */
+  /** How Up Next stays ordered: manually arranged, or kept live (`newestFirst`/`oldestFirst` for other shows). */
   queueOrder: vQueueOrder,
+  /** Episode sort direction within priority shows when `queueOrder` isn't `manual`. */
+  priorityQueueOrder: vEpisodeOrder,
   /** Ordered shortlist of shows placed first in Up Next when `queueOrder` isn't `manual`. */
   priorityPodcastIds: v.array(v.id("podcasts")),
 };
@@ -126,6 +129,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   timeZone: "Australia/Sydney",
   keepLatest: "all",
   queueOrder: "manual",
+  priorityQueueOrder: "newestFirst",
   priorityPodcastIds: [],
 };
 

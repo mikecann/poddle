@@ -69,6 +69,7 @@ public enum Mutation: Codable, Sendable, Hashable {
     case unsubscribe(podcastId: String)
     case setSpeed(Double, scope: SpeedScope)
     case setQueueOrder(QueueOrder)
+    case setPriorityQueueOrder(EpisodeOrder)
     case addPriorityShow(podcastId: String)
     case removePriorityShow(podcastId: String)
     case reorderPriorityShows([String])
@@ -201,6 +202,9 @@ extension LibrarySnapshot {
         case let .setQueueOrder(order):
             global.queueOrder = order
 
+        case let .setPriorityQueueOrder(order):
+            global.priorityQueueOrder = order
+
         case let .addPriorityShow(podcastId):
             if !global.priorityPodcastIds.contains(podcastId) {
                 global.priorityPodcastIds.append(podcastId)
@@ -226,10 +230,12 @@ extension LibrarySnapshot {
             podcastSettings[settings.podcastId] = settings
 
         case let .updateGlobalSettings(settings):
-            // `queueOrder` and `priorityPodcastIds` have their own dedicated mutations; preserve
-            // them here so an unrelated Settings edit pending in the outbox never reverts them.
+            // `queueOrder`, `priorityQueueOrder` and `priorityPodcastIds` have their own dedicated
+            // mutations; preserve them here so an unrelated Settings edit pending in the outbox
+            // never reverts them.
             var merged = settings
             merged.queueOrder = global.queueOrder
+            merged.priorityQueueOrder = global.priorityQueueOrder
             merged.priorityPodcastIds = global.priorityPodcastIds
             global = merged
 

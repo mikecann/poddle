@@ -147,9 +147,9 @@ struct ShowSettingsSheet: View {
         let shown = r.autoAdd.value.shown
         guard store.queueOrder != .manual, shown != .dontAdd else { return shown.explanation }
         if let rank = store.priorityRank(for: podcastId) {
-            return "Priority #\(rank) · new episodes join Up Next, ordered by Queue order (\(store.queueOrder.label.lowercased()))."
+            return "Priority #\(rank) · new episodes join Up Next, ordered \(store.priorityQueueOrder.label.lowercased())."
         }
-        return "New episodes join Up Next, ordered by Queue order (\(store.queueOrder.label.lowercased()))."
+        return "New episodes join Up Next, ordered \(store.queueOrder.label.lowercased())."
     }
 
     private func label(_ title: String, isOverride: Bool) -> some View {

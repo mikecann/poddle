@@ -164,6 +164,7 @@ public struct GlobalSettings: Codable, Sendable, Hashable {
     public var deletePlayed: DeletePlayed
     public var storageCapGB: Double
     public var queueOrder: QueueOrder
+    public var priorityQueueOrder: EpisodeOrder
     public var priorityPodcastIds: [String]
 
     public init(
@@ -174,7 +175,7 @@ public struct GlobalSettings: Codable, Sendable, Hashable {
         headphoneMapping: HeadphoneMapping = .skip, autoRewind: Bool = true, autoAdvance: Bool = true,
         sleepFadeOut: Bool = true, shakeToRestartSleep: Bool = true, cellularDownloads: CellularDownloads = .wifiOnly,
         deletePlayed: DeletePlayed = .after24h, storageCapGB: Double = 5,
-        queueOrder: QueueOrder = .manual, priorityPodcastIds: [String] = []
+        queueOrder: QueueOrder = .manual, priorityQueueOrder: EpisodeOrder = .newestFirst, priorityPodcastIds: [String] = []
     ) {
         self.speed = speed; self.smartSpeed = smartSpeed; self.voiceBoost = voiceBoost; self.timePitch = timePitch
         self.skipIntro = skipIntro; self.skipOutro = skipOutro; self.autoAdd = autoAdd; self.autoDownload = autoDownload
@@ -183,7 +184,7 @@ public struct GlobalSettings: Codable, Sendable, Hashable {
         self.headphoneMapping = headphoneMapping; self.autoRewind = autoRewind; self.autoAdvance = autoAdvance
         self.sleepFadeOut = sleepFadeOut; self.shakeToRestartSleep = shakeToRestartSleep
         self.cellularDownloads = cellularDownloads; self.deletePlayed = deletePlayed; self.storageCapGB = storageCapGB
-        self.queueOrder = queueOrder; self.priorityPodcastIds = priorityPodcastIds
+        self.queueOrder = queueOrder; self.priorityQueueOrder = priorityQueueOrder; self.priorityPodcastIds = priorityPodcastIds
     }
 
     public init(from decoder: any Decoder) throws {
@@ -212,6 +213,7 @@ public struct GlobalSettings: Codable, Sendable, Hashable {
         deletePlayed = try c.decodeIfPresent(DeletePlayed.self, forKey: .deletePlayed) ?? d.deletePlayed
         storageCapGB = try c.decodeIfPresent(Double.self, forKey: .storageCapGB) ?? d.storageCapGB
         queueOrder = try c.decodeIfPresent(QueueOrder.self, forKey: .queueOrder) ?? d.queueOrder
+        priorityQueueOrder = try c.decodeIfPresent(EpisodeOrder.self, forKey: .priorityQueueOrder) ?? d.priorityQueueOrder
         priorityPodcastIds = try c.decodeIfPresent([String].self, forKey: .priorityPodcastIds) ?? d.priorityPodcastIds
     }
 

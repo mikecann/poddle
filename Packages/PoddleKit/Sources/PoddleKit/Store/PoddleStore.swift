@@ -184,6 +184,7 @@ public final class PoddleStore {
     }
 
     public var queueOrder: QueueOrder { snapshot.global.queueOrder }
+    public var priorityQueueOrder: EpisodeOrder { snapshot.global.priorityQueueOrder }
 
     private var priorityRankIndex: [String: Int] {
         Dictionary(uniqueKeysWithValues: priorityShows.enumerated().map { ($0.element.id, $0.offset) })
@@ -196,6 +197,7 @@ public final class PoddleStore {
         }
         guard mode != .manual, pairs.count > 1 else { return pairs.map(\.1) }
         let ranks = priorityRankIndex
+        let priorityDir = snapshot.global.priorityQueueOrder
         let now = nowMillis
         return pairs.sorted { a, b in
             let ra = ranks[a.1.podcast.id] ?? .max
@@ -204,7 +206,8 @@ public final class PoddleStore {
             let da = a.1.episode.effectivePubDate(now: now, fallback: a.0.addedAt)
             let db = b.1.episode.effectivePubDate(now: now, fallback: b.0.addedAt)
             if da != db {
-                return mode == .newestFirst ? da > db : da < db
+                let newestFirst = ra != .max ? (priorityDir == .newestFirst) : (mode == .newestFirst)
+                return newestFirst ? da > db : da < db
             }
             return a.0.orderKey < b.0.orderKey
         }.map(\.1)
@@ -401,6 +404,11 @@ public final class PoddleStore {
     public func setQueueOrder(_ order: QueueOrder) {
         guard snapshot.global.queueOrder != order else { return }
         perform(.setQueueOrder(order))
+    }
+
+    public func setPriorityQueueOrder(_ order: EpisodeOrder) {
+        guard snapshot.global.priorityQueueOrder != order else { return }
+        perform(.setPriorityQueueOrder(order))
     }
 
     public func canPrioritizeShow(_ podcastId: String) -> Bool {

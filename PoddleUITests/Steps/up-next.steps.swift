@@ -54,10 +54,16 @@ final class UpNextSteps: StepModule {
         }
 
         s.when("they set the queue order to {string} and prioritize {string}") { w, a in
-            let mode = ["Newest first": "newestFirst", "Oldest first": "oldestFirst", "Manual": "manual"][a.string(0)]!
             let showId = try w.podcastId(a.string(1))
             try w.tap("upNext.sort")
-            try w.tap("queueOrder.mode.\(mode)")
+            if a.string(0) == "Manual" {
+                try w.tap("queueOrder.mode.manual")
+            } else {
+                try w.tap("queueOrder.mode.auto")
+                if a.string(0) == "Oldest first" {
+                    try w.tap("queueOrder.otherOrder")
+                }
+            }
             try w.tap("queueOrder.add.\(showId)")
             try w.tap("queueOrder.done")
         }

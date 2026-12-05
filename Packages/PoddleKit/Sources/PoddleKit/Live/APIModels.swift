@@ -553,6 +553,7 @@ enum SettingsMapping {
         if let v = deletePlayed(o["deletePlayedAfterHours"]?.number) { g.deletePlayed = v }
         if let v = o["storageCapBytes"]?.number { g.storageCapGB = (v / gib).rounded() }
         if let v = o["queueOrder"]?.string.flatMap(QueueOrder.init(rawValue:)) { g.queueOrder = v }
+        if let v = o["priorityQueueOrder"]?.string.flatMap(EpisodeOrder.init(rawValue:)) { g.priorityQueueOrder = v }
         if case let .array(a)? = o["priorityPodcastIds"] { g.priorityPodcastIds = a.compactMap(\.string) }
         return g
     }

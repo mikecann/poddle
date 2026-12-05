@@ -54,10 +54,17 @@ import Testing
             "e_news_new", "e_news_old", "e_tech_new", "e_tech_old", "e_fun_new", "e_fun_old",
         ])
 
-        // Reorder priority shortlist (move tech up to #1) and flip to oldestFirst.
+        // Reorder priority shortlist (move tech up to #1) and flip Other shows to oldestFirst while
+        // keeping Priority shows newestFirst (Mike's combo!).
         store.movePriorityShow("p_tech", by: -1)
         store.setQueueOrder(.oldestFirst)
         #expect(store.priorityShows.map(\.id) == ["p_tech", "p_news"])
+        #expect(store.upNext(excluding: playing).map(\.id) == [
+            "e_tech_new", "e_tech_old", "e_news_new", "e_news_old", "e_fun_old", "e_fun_new",
+        ])
+
+        // Flip Priority shows independently to oldestFirst too.
+        store.setPriorityQueueOrder(.oldestFirst)
         #expect(store.upNext(excluding: playing).map(\.id) == [
             "e_tech_old", "e_tech_new", "e_news_old", "e_news_new", "e_fun_old", "e_fun_new",
         ])
@@ -222,7 +229,8 @@ import Testing
 
     @Test func localOverlayOfUnrelatedGlobalSettingsPreservesQueueOrderAndShortlist() {
         var snapshot = LibrarySnapshot()
-        snapshot.global.queueOrder = .newestFirst
+        snapshot.global.queueOrder = .oldestFirst
+        snapshot.global.priorityQueueOrder = .newestFirst
         snapshot.global.priorityPodcastIds = ["p_news"]
 
         // Simulate a stale offline Settings edit overlaid on top of the newer server snapshot.
@@ -231,20 +239,23 @@ import Testing
         snapshot.apply(.updateGlobalSettings(stale), now: 1000)
 
         #expect(snapshot.global.voiceBoost == false)
-        #expect(snapshot.global.queueOrder == .newestFirst)
+        #expect(snapshot.global.queueOrder == .oldestFirst)
+        #expect(snapshot.global.priorityQueueOrder == .newestFirst)
         #expect(snapshot.global.priorityPodcastIds == ["p_news"])
     }
 
     @Test func legacyGlobalSettingsAndQueueItemJSONDecodeWithDefaults() throws {
-        // Older on-disk caches omit `queueOrder`, `priorityPodcastIds`, and `pinned`.
+        // Older on-disk caches omit `queueOrder`, `priorityQueueOrder`, `priorityPodcastIds`, and `pinned`.
         let encoded = try JSONEncoder().encode(GlobalSettings.defaults)
         var dict = try JSONSerialization.jsonObject(with: encoded) as! [String: Any]
         dict.removeValue(forKey: "queueOrder")
+        dict.removeValue(forKey: "priorityQueueOrder")
         dict.removeValue(forKey: "priorityPodcastIds")
         let legacy = try JSONSerialization.data(withJSONObject: dict)
 
         let decoded = try JSONDecoder().decode(GlobalSettings.self, from: legacy)
         #expect(decoded.queueOrder == .manual)
+        #expect(decoded.priorityQueueOrder == .newestFirst)
         #expect(decoded.priorityPodcastIds == [])
 
         let legacyQueueJSON = #"{"id":"q1","episodeId":"e1","orderKey":"a0","addedAt":1000,"addedBy":"manual"}"#.data(using: .utf8)!
@@ -265,11 +276,16 @@ import Testing
         #expect(unrelatedCalls.count == 1)
         #expect(unrelatedCalls[0].args["patch"] == .object(["voiceBoost": .bool(false)]))
 
-        // Changing queueOrder sends ONLY `queueOrder`.
+        // Changing queueOrder and priorityQueueOrder send single-field patches.
         let orderCalls = LiveStore.calls(for: .setQueueOrder(.oldestFirst), at: 1000, base: base, deviceId: "dev")
         #expect(orderCalls.count == 1)
         #expect(orderCalls[0].name == "settings:updateGlobal")
         #expect(orderCalls[0].args["patch"] == .object(["queueOrder": .string("oldestFirst")]))
+
+        let prioOrderCalls = LiveStore.calls(for: .setPriorityQueueOrder(.oldestFirst), at: 1000, base: base, deviceId: "dev")
+        #expect(prioOrderCalls.count == 1)
+        #expect(prioOrderCalls[0].name == "settings:updateGlobal")
+        #expect(prioOrderCalls[0].args["patch"] == .object(["priorityQueueOrder": .string("oldestFirst")]))
 
         // Adding / removing / reordering priority shows uses dedicated atomic mutations.
         let addCalls = LiveStore.calls(for: .addPriorityShow(podcastId: "pod_tech"), at: 1001, base: base, deviceId: "dev")

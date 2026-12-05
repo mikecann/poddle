@@ -94,14 +94,16 @@ describe("settings queries with a stored global row", () => {
     const { podcastId: p2 } = await seedShow(t, 1, { title: "mike" });
     expect(await t.query(api.settings.getGlobal, {})).toMatchObject({
       queueOrder: "manual",
+      priorityQueueOrder: "newestFirst",
       priorityPodcastIds: [],
     });
     await t.mutation(api.settings.updateGlobal, {
       at: BASE + 10,
-      patch: { queueOrder: "newestFirst", priorityPodcastIds: [p2, p1, p2] },
+      patch: { queueOrder: "oldestFirst", priorityQueueOrder: "newestFirst", priorityPodcastIds: [p2, p1, p2] },
     });
     expect(await t.query(api.settings.getGlobal, {})).toMatchObject({
-      queueOrder: "newestFirst",
+      queueOrder: "oldestFirst",
+      priorityQueueOrder: "newestFirst",
       priorityPodcastIds: [p2, p1],
     });
   });

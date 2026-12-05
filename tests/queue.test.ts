@@ -328,10 +328,25 @@ describe("Queue order and priority shows", () => {
       "comedy-old",
     ]);
 
-    // Swap priority shortlist to tech #1, news #2 and switch to oldestFirst.
+    // Swap priority shortlist to tech #1, news #2: Priority stays newestFirst while Other shows flips to oldestFirst!
     await t.mutation(api.settings.updateGlobal, {
       at: at(21),
       patch: { queueOrder: "oldestFirst", priorityPodcastIds: [tech.podcastId, news.podcastId] },
+    });
+    expect(await order(t, names)).toEqual([
+      "playing",
+      "tech-new",
+      "tech-old",
+      "news-new",
+      "news-old",
+      "comedy-old",
+      "comedy-new",
+    ]);
+
+    // Flipping priorityQueueOrder to oldestFirst sorts priority shows oldest-first independently.
+    await t.mutation(api.settings.updateGlobal, {
+      at: at(21.5),
+      patch: { priorityQueueOrder: "oldestFirst" },
     });
     expect(await order(t, names)).toEqual([
       "playing",

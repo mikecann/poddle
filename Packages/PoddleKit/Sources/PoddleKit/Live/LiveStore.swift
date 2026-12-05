@@ -806,6 +806,9 @@ public actor LiveStore: PoddleDataSource {
         case let .setQueueOrder(order):
             return [OutboxCall("settings:updateGlobal", ["patch": ["queueOrder": .string(order.rawValue)], "at": at])]
 
+        case let .setPriorityQueueOrder(order):
+            return [OutboxCall("settings:updateGlobal", ["patch": ["priorityQueueOrder": .string(order.rawValue)], "at": at])]
+
         case let .addPriorityShow(podcastId):
             guard !isLocal(podcastId) else { return [] }
             return [OutboxCall("settings:addPriorityShow", ["podcastId": .string(podcastId), "at": at])]
