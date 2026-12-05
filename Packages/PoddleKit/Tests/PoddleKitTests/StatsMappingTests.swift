@@ -50,4 +50,41 @@ import Testing
         #expect(Format.otherShows(1) == "+ 1 OTHER SHOW")
         #expect(Format.otherShows(79) == "+ 79 OTHER SHOWS")
     }
+
+    /// `stats:screen` as the backend sends it.
+    private func screen(current: String, longest: String) throws -> StatsScreenDoc {
+        let json = """
+        {
+          "startDay": "2026-01-01", "endDay": "2026-12-31",
+          "totals": { "wall": 7200, "content": 10800, "speedSaved": 3000, "smartSaved": 600, "timeSaved": 3600,
+                      "estimatedWall": 0, "sessions": 4, "averageSpeed": 1.5 },
+          "completion": { "started": 3, "completed": 2, "rate": 0.66 },
+          "topShows": [{ "podcast": { "_id": "p1", "title": "One", "isPrivate": false }, "wall": 7200, "content": 10800, "sessions": 4 }],
+          "heatmap": [], "recentDays": [{ "day": "2026-12-04", "wall": 600 }, { "day": "2026-12-05", "wall": 1200 }],
+          "currentStreak": \(current), "longestStreak": \(longest), "years": [2026, 2024], "includesEstimated": false
+        }
+        """
+        return try JSONDecoder().decode(StatsScreenDoc.self, from: Data(json.utf8))
+    }
+
+    @Test func screenPadsRecentDaysAndComparesStreaks() throws {
+        let s = StatsMapping.summary(
+            year: 2026,
+            try screen(current: #"{ "length": 2, "startDay": "2026-12-04", "endDay": "2026-12-05" }"#,
+                       longest: #"{ "length": 9, "startDay": "2026-03-01", "endDay": "2026-03-09" }"#),
+            estimatedBefore: nil)
+        #expect(s.recentDays == Array(repeating: 0, count: 8) + [10, 20])
+        #expect(s.currentStreakDays == 2)
+        #expect(s.bestStreakDays == 9)
+        #expect(s.previousBestStreakDays == 9)
+        #expect(s.episodesCompleted == 2)
+        #expect(s.showCount == 1)
+    }
+
+    @Test func theCurrentStreakBeingTheLongestHasNoPreviousBest() throws {
+        let streak = #"{ "length": 5, "startDay": "2026-12-01", "endDay": "2026-12-05" }"#
+        let doc = try screen(current: streak, longest: streak)
+        #expect(StatsMapping.summary(year: 2026, doc, estimatedBefore: nil).previousBestStreakDays == 0)
+        #expect(StatsMapping.years(from: doc, current: 2027) == [2027, 2026, 2024])
+    }
 }

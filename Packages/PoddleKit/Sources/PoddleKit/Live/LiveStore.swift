@@ -890,33 +890,31 @@ public actor LiveStore: PoddleDataSource {
         return f.string(from: date)
     }
 
-    private func statsArgs(year: Int) -> (anchor: String, today: String) {
+    private func statsAnchor(year: Int) -> String {
         let date = now()
-        let today = Self.localDay(date)
-        let currentYear = Calendar.current.component(.year, from: date)
-        return (year == currentYear ? today : "\(year)-06-01", today)
+        return year == Calendar.current.component(.year, from: date) ? Self.localDay(date) : "\(year)-06-01"
     }
 
     public func watchStats(year: Int) async -> AsyncThrowingStream<StatsSummary, Error> {
-        let (anchor, today) = statsArgs(year: year)
+        let anchor = statsAnchor(year: year)
         let key = String(year)
         let cached = cache.stats[key]
         let currentYear = Calendar.current.component(.year, from: now())
+        // One lean query: `stats:summary` for the year and for all time read far more and both
+        // re-ran on every playback save while Stats was open.
         let streams = [
-            resilient("stats:summary", ["period": "year", "anchorDay": .string(anchor)]),
-            resilient("stats:summary", ["period": "all"]),
+            resilient("stats:screen", ["anchorDay": .string(anchor)]),
             resilient("overcastImport:latestImport", [:]),
         ]
         return AsyncThrowingStream { continuation in
             if let cached { continuation.yield(cached) }
             let task = Task { [weak self] in
                 await combineLatest(streams) { [weak self] values in
-                    guard let y = values[0], let doc = try? JSONDecoder().decode(SummaryDoc.self, from: y) else { return }
-                    let all = values[1].flatMap { try? JSONDecoder().decode(SummaryDoc.self, from: $0) }
-                    let batch = values[2].flatMap { try? JSONDecoder().decode(ImportBatchDoc?.self, from: $0) }
-                    let summary = StatsMapping.summary(year: year, doc, allTime: all, today: today, estimatedBefore: batch?.finishedAt)
+                    guard let data = values[0], let doc = try? JSONDecoder().decode(StatsScreenDoc.self, from: data) else { return }
+                    let batch = values[1].flatMap { try? JSONDecoder().decode(ImportBatchDoc?.self, from: $0) }
+                    let summary = StatsMapping.summary(year: year, doc, estimatedBefore: batch?.finishedAt)
                     continuation.yield(summary)
-                    await self?.remember(key, summary, years: all.map { StatsMapping.years(from: $0, current: currentYear) })
+                    await self?.remember(key, summary, years: StatsMapping.years(from: doc, current: currentYear))
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -930,17 +928,15 @@ public actor LiveStore: PoddleDataSource {
     }
 
     public func stats(year: Int) async throws -> StatsSummary {
-        let (anchor, today) = statsArgs(year: year)
-        let y = try await transport.query("stats:summary", ["period": "year", "anchorDay": .string(anchor)])
-        let a = try await transport.query("stats:summary", ["period": "all"])
-        let all = try JSONDecoder().decode(SummaryDoc.self, from: a)
-        return StatsMapping.summary(year: year, try JSONDecoder().decode(SummaryDoc.self, from: y), allTime: all, today: today, estimatedBefore: nil)
+        let anchor = statsAnchor(year: year)
+        let data = try await transport.query("stats:screen", ["anchorDay": .string(anchor)])
+        return StatsMapping.summary(year: year, try JSONDecoder().decode(StatsScreenDoc.self, from: data), estimatedBefore: nil)
     }
 
     public func availableYears() async throws -> [Int] {
         if !cache.years.isEmpty { return cache.years }
-        let data = try await transport.query("stats:summary", ["period": "all"])
-        let years = StatsMapping.years(from: try JSONDecoder().decode(SummaryDoc.self, from: data), current: Calendar.current.component(.year, from: now()))
+        let data = try await transport.query("stats:screen", [:])
+        let years = StatsMapping.years(from: try JSONDecoder().decode(StatsScreenDoc.self, from: data), current: Calendar.current.component(.year, from: now()))
         cache.years = years
         scheduleSave()
         return years

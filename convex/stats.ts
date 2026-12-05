@@ -430,6 +430,104 @@ export const totals = userQuery({
   handler: async (ctx, { period, anchorDay }) => await computeTotals(ctx, period, anchorDay),
 });
 
+/** Years with any listening, newest first. One short walk per year rather than every month row. */
+async function yearsWithListening(ctx: QueryCtx): Promise<number[]> {
+  const years: number[] = [];
+  let from = "";
+  for (;;) {
+    let found: number | null = null;
+    for await (const m of ctx.db
+      .query("statsMonths")
+      .withIndex("by_user_month", (q) => q.eq("userId", ctx.userId).gte("month", from))) {
+      if (m.wall > 0) {
+        found = Number(m.month.slice(0, 4));
+        break;
+      }
+    }
+    if (found === null) break;
+    years.push(found);
+    from = `${found + 1}-01`;
+  }
+  return years.reverse();
+}
+
+/**
+ * Just what the app's Stats screen shows, for the year containing `anchorDay`.
+ * The app used to subscribe to `summary` for the year and for all time, which
+ * read every day of the year and every month ever, and both re-ran on each
+ * playback save while Stats was open.
+ */
+export async function computeScreen(ctx: QueryCtx, anchorDay: string | undefined) {
+  const today = await todayFor(ctx);
+  const { startDay, endDay } = periodRange("year", anchorDay ?? today);
+  const allTime = await ctx.db
+    .query("statsAllTime")
+    .withIndex("by_user", (q) => q.eq("userId", ctx.userId))
+    .unique();
+  const rollupsReady = allTime?.rollupsReady === true;
+
+  const months = await monthsIn(ctx, startDay, endDay);
+  const { totals, completion } = totalsOf(months);
+  let heatmap = new Array<number>(7 * 24).fill(0);
+  for (const m of months) heatmap = heatmap.map((x, i) => x + (m.heatmap[i] ?? 0));
+
+  const lastDay = endDay < today ? endDay : today;
+  const recent = await ctx.db
+    .query("statsDays")
+    .withIndex("by_user_day", (q) => q.eq("userId", ctx.userId).gte("day", startDay).lte("day", lastDay))
+    .order("desc")
+    .take(10);
+
+  let longest: Streak;
+  if (rollupsReady) {
+    longest =
+      allTime.longestStreakLength > 0
+        ? { length: allTime.longestStreakLength, startDay: allTime.longestStreakStartDay, endDay: allTime.longestStreakEndDay }
+        : { length: 0 };
+  } else {
+    const all: { day: string; wall: number }[] = [];
+    for await (const d of ctx.db.query("statsDays").withIndex("by_user_day", (q) => q.eq("userId", ctx.userId))) {
+      all.push({ day: d.day, wall: d.wall });
+    }
+    longest = longestStreak(all);
+  }
+
+  return {
+    startDay,
+    endDay,
+    totals,
+    completion,
+    topShows: (await topShows(ctx, "year", startDay, endDay, 10, rollupsReady)).top,
+    heatmap,
+    recentDays: recent.reverse().map((d) => ({ day: d.day, wall: d.wall })),
+    currentStreak: await currentStreakFrom(ctx, today),
+    longestStreak: longest,
+    years: await yearsWithListening(ctx),
+    includesEstimated: totals.estimatedWall > 0,
+  };
+}
+
+export const screen = userQuery({
+  args: { anchorDay: v.optional(v.string()) },
+  returns: v.object({
+    startDay: v.string(),
+    endDay: v.string(),
+    totals: vTotals,
+    completion: vCompletion,
+    topShows: v.array(vTopShow),
+    heatmap: v.array(v.number()),
+    /** The last 10 days with a rollup row in the year, up to today, oldest first. */
+    recentDays: v.array(v.object({ day: v.string(), wall: v.number() })),
+    currentStreak: vStreak,
+    /** All time, not just this year. */
+    longestStreak: vStreak,
+    /** Years with any listening, newest first. */
+    years: v.array(v.number()),
+    includesEstimated: v.boolean(),
+  }),
+  handler: async (ctx, { anchorDay }) => await computeScreen(ctx, anchorDay),
+});
+
 /** One show's all-time and per-month listening. */
 export const forPodcast = userQuery({
   args: { podcastId: v.id("podcasts") },

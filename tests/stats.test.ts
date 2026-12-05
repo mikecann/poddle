@@ -12,7 +12,7 @@ import {
   zoneOffsetMinutes,
 } from "../convex/lib/statsMath";
 import { upsertSession } from "../convex/sessions";
-import { computeSummary, computeTotals } from "../convex/stats";
+import { computeScreen, computeSummary, computeTotals } from "../convex/stats";
 import { asUser } from "../convex/lib/auth";
 import { showCache } from "../convex/lib/library";
 import { podcastSummary } from "../convex/lib/rows";
@@ -791,5 +791,91 @@ describe("extended stats rollups and backfill", () => {
       await ctx.db.query("statsAllTime").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
     );
     expect(afterTombstone).toHaveLength(0);
+  });
+});
+
+describe("stats:screen", () => {
+  async function seeded() {
+    const t = setup();
+    const userId = await t.userId();
+    const a = await seedShow(t, 3, { title: "alpha" });
+    const b = await seedShow(t, 2, { title: "bravo" });
+    for (let d = 1; d <= 14; d++) {
+      await record(t, { id: `oct${d}`, ep: (d % 2 ? a : b).episodeIds[d % 2]!, start: syd(2025, 10, d, 8), mins: 10 + d, rate: 1.5 });
+    }
+    await record(t, { id: "old1", ep: a.episodeIds[2]!, start: syd(2023, 5, 1, 9), mins: 40, rate: 1 });
+    await record(t, { id: "old2", ep: a.episodeIds[2]!, start: syd(2023, 5, 2, 9), mins: 40, rate: 1 });
+    await record(t, { id: "old3", ep: a.episodeIds[2]!, start: syd(2023, 5, 3, 9), mins: 40, rate: 1 });
+    return { t, userId };
+  }
+
+  /** What the app used to work out from `summary` for the year plus `summary` for all time. */
+  async function fromSummaries(t: T, anchorDay: string) {
+    const year = await t.query(api.stats.summary, { period: "year", anchorDay });
+    const all = await t.query(api.stats.summary, { period: "all" });
+    return {
+      totals: year.totals,
+      completion: year.completion,
+      topShows: year.topShows,
+      heatmap: year.heatmap,
+      recentDays: year.days.filter((d) => d.day <= "2025-10-14").slice(-10),
+      currentStreak: year.currentStreak,
+      longestStreak: all.longestStreak.length >= year.longestStreak.length ? all.longestStreak : year.longestStreak,
+      years: [...new Set(all.months.filter((m) => m.wall > 0).map((m) => Number(m.month.slice(0, 4))))].sort((x, y) => y - x),
+      includesEstimated: year.includesEstimated,
+    };
+  }
+
+  test("matches what the app worked out from the year and all-time summaries, on rollups and the fallback", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(syd(2025, 10, 14, 20));
+    try {
+      const { t, userId } = await seeded();
+      for (const anchorDay of ["2025-10-14", "2023-06-01"]) {
+        const { startDay: _s, endDay: _e, ...screen } = await t.query(api.stats.screen, { anchorDay });
+        const expected = await fromSummaries(t, anchorDay);
+        if (anchorDay.startsWith("2023")) expected.recentDays = expected.recentDays.filter((d) => d.day <= "2023-12-31");
+        expect(screen, anchorDay).toEqual(expected);
+      }
+      const now = await t.query(api.stats.screen, {});
+      expect(now.recentDays.map((d) => d.day)).toEqual(Array.from({ length: 10 }, (_, i) => `2025-10-${String(i + 5).padStart(2, "0")}`));
+      expect(now.currentStreak).toEqual({ length: 14, startDay: "2025-10-01", endDay: "2025-10-14" });
+      expect(now.longestStreak).toEqual({ length: 14, startDay: "2025-10-01", endDay: "2025-10-14" });
+      expect(now.years).toEqual([2025, 2023]);
+
+      await t.mutation(internal.migrations.clearStatsRollupsBatch, { userId });
+      const fallback = await t.query(api.stats.screen, {});
+      expect(fallback.longestStreak).toEqual(now.longestStreak);
+      expect(fallback.topShows).toEqual(now.topShows);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("reads a fraction of the documents the two summaries did, and never sessions or episodes", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(syd(2025, 10, 14, 20));
+    try {
+      const { t, userId } = await seeded();
+      const reads = async (fn: (ctx: Parameters<typeof asUser>[0]) => Promise<unknown>) => {
+        const r = await t.run(async (ctx) => {
+          const r = readTracker(ctx);
+          await fn(r.ctx);
+          return { tables: r.tables, docs: r.ids.size };
+        });
+        return { tables: new Set(r.tables), docs: r.docs };
+      };
+      const screen = await reads((ctx) => computeScreen(asUser(ctx, userId), "2025-10-14"));
+      const before = await reads(async (ctx) => {
+        await computeSummary(asUser(ctx, userId), "year", "2025-10-14");
+        await computeSummary(asUser(ctx, userId), "all", undefined);
+      });
+      for (const table of ["listeningSessions", "episodes", "episodeStates", "statsEpisodeYears", "episodeTotals"]) {
+        expect(screen.tables.has(table), table).toBe(false);
+      }
+      expect(screen.docs).toBeLessThan(before.docs);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

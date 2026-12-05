@@ -312,18 +312,18 @@ struct TopShowDoc: Decodable, Sendable {
 struct DayDoc: Decodable, Sendable { var day: String; var wall: Double }
 struct MonthDoc: Decodable, Sendable { var month: String; var wall: Double }
 
-struct SummaryDoc: Decodable, Sendable {
+/// `stats:screen`: just what the Stats screen shows for one year.
+struct StatsScreenDoc: Decodable, Sendable {
     struct Completion: Decodable, Sendable { var started: Double; var completed: Double }
-    var startDay: String
-    var endDay: String
     var totals: TotalsDoc
     var completion: Completion
     var topShows: [TopShowDoc]
-    var longestStreak: StreakDoc
-    var currentStreak: StreakDoc
     var heatmap: [Double]
-    var days: [DayDoc]
-    var months: [MonthDoc]
+    var recentDays: [DayDoc]
+    var currentStreak: StreakDoc
+    /// All time.
+    var longestStreak: StreakDoc
+    var years: [Double]
     var includesEstimated: Bool
 }
 
@@ -382,12 +382,12 @@ enum StatsMapping {
         }
     }
 
-    static func summary(year: Int, _ s: SummaryDoc, allTime: SummaryDoc?, today: String, estimatedBefore: Double?) -> StatsSummary {
-        let days = s.days.filter { $0.day <= today }.suffix(10).map { $0.wall / 60 }
+    static func summary(year: Int, _ s: StatsScreenDoc, estimatedBefore: Double?) -> StatsSummary {
+        let days = s.recentDays.suffix(10).map { $0.wall / 60 }
         let recent = Array(repeating: 0.0, count: max(0, 10 - days.count)) + days
         let current = Int(s.currentStreak.length)
-        let longest = Int(max(s.longestStreak.length, allTime?.longestStreak.length ?? 0))
-        let previous = allTime.map { a in a.longestStreak.endDay == s.currentStreak.endDay ? 0 : Int(a.longestStreak.length) } ?? 0
+        let longest = Int(s.longestStreak.length)
+        let previous = s.longestStreak.endDay == s.currentStreak.endDay ? 0 : longest
         return StatsSummary(
             year: year, listenedSeconds: s.totals.wall, savedBySpeedSeconds: s.totals.speedSaved,
             savedBySmartSpeedSeconds: s.totals.smartSaved, currentStreakDays: current, bestStreakDays: max(longest, current),
@@ -397,8 +397,8 @@ enum StatsMapping {
         )
     }
 
-    static func years(from allTime: SummaryDoc, current: Int) -> [Int] {
-        var years = Set(allTime.months.filter { $0.wall > 0 }.compactMap { Int($0.month.prefix(4)) })
+    static func years(from s: StatsScreenDoc, current: Int) -> [Int] {
+        var years = Set(s.years.map { Int($0) })
         years.insert(current)
         return years.sorted(by: >)
     }

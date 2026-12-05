@@ -289,6 +289,7 @@ All seconds are wall-clock unless named `content`.
 | Function | Kind | Args | Returns |
 |---|---|---|---|
 | `stats:summary` | query | `period: "week" \| "month" \| "year" \| "all"`, `anchorDay?: "YYYY-MM-DD"` | `Summary` for the calendar period containing `anchorDay` (default today). Weeks start Monday. |
+| `stats:screen` | query | `anchorDay?` (a day in the year to show, default today) | `{ startDay, endDay, totals, completion, topShows, heatmap, recentDays: [{ day, wall }], currentStreak, longestStreak, years: [Int], includesEstimated }` for the app's Stats screen. `longestStreak` is all time; `recentDays` is the last 10 days with a row in that year, up to today, oldest first; `years` are those with any listening, newest first. One subscription that reads far less than `summary` for the year plus `summary` for all time. |
 | `stats:totals` | query | `period`, `anchorDay?` (as `summary`) | `{ totals, completion }`, the same as in `Summary`, from the day and month rollups alone (the website's stat cards). It never reads sessions, episodes or episode state, so saving the position doesn't re-run it. |
 | `stats:forPodcast` | query | `podcastId` | `{ wall, content, timeSaved, sessions: Int, months: [{ month, wall }] }` |
 | `stats:yearInReview` | query | `year: Int`, `includePrivate?: Bool` | `YearInReview` |
