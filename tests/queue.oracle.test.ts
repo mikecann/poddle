@@ -565,6 +565,7 @@ async function driveQueue(
 
     const epIndex = new Map<string, number>(episodeIds.map((id, i) => [id as string, i]));
     const lastRowIdByEp = new Map<number, string>();
+    let queuedEps = new Set<number>();
     let currentQueueOrder: QueueOrder = "manual";
 
     const steps: StepObservation[] = [];
@@ -617,13 +618,29 @@ async function driveQueue(
             break;
           }
           case "markPlayed":
-          case "markUnplayed":
+          case "markUnplayed": {
+            const wasQueued = queuedEps.has(action.ep);
+            const prevDocId = lastRowIdByEp.get(action.ep);
             ret = await t.mutation(api.episodes.setPlayedState, {
               episodeId: episodeIds[action.ep]!,
               played: action.kind === "markPlayed",
               at,
             });
+            // A finish that took the row out must leave a removal record naming that row, as an
+            // explicit remove does: devices drop their cached row by it.
+            const after = await t.query(api.queue.upNext, {});
+            const stillQueued = after.some((r) => r.item.episodeId === episodeIds[action.ep]);
+            if (wasQueued && !stillQueued && prevDocId) {
+              const delPage: { page: ReadonlyArray<Record<string, unknown>> } = await t.query(api.sync.changes, {
+                table: "deletions",
+                since: 0,
+                paginationOpts: { numItems: 50, cursor: null },
+              });
+              const tomb = delPage.page.find((d) => d.episodeId === episodeIds[action.ep]);
+              removedDocIdMatches = tomb?.docId === prevDocId;
+            }
             break;
+          }
           case "clear":
             ret = await t.mutation(api.queue.clear, { at });
             break;
@@ -643,6 +660,7 @@ async function driveQueue(
         }
         const q = await t.query(api.queue.upNext, {});
         for (const r of q) lastRowIdByEp.set(epIndex.get(r.item.episodeId as string)!, r.item._id as string);
+        queuedEps = new Set(q.map((r) => epIndex.get(r.item.episodeId as string)!));
         steps.push({
           ok: true,
           ret,
@@ -689,8 +707,20 @@ oracleProperty({
     runs: 25,
     bases: 1,
     fixedSeeds: FIXED_SEEDS,
-    states: ["drag-above-pinned", "move-pin-with-non-null-after", "live-and-manual-switch"],
+    states: ["drag-above-pinned", "move-pin-with-non-null-after", "live-and-manual-switch", "drag-pinned-head-down"],
     constructed: [
+      {
+        // Dragging the playing episode itself down unpins it, and that row has to change for sync.
+        name: "drag-pinned-head-down-bumps-it",
+        enters: ["drag-pinned-head-down"],
+        build: (): QueueHistory => ({
+          actions: [
+            { kind: "playNow", ep: 0, tick: 10 },
+            { kind: "add", ep: 1, position: "bottom", tick: 11 },
+            { kind: "move", ep: 0, after: 1, before: null, pin: false, tick: 20 },
+          ],
+        }),
+      },
       {
         name: "drag-other-above-pinned-head",
         enters: ["drag-above-pinned"],
@@ -733,6 +763,11 @@ oracleProperty({
     const r: string[] = [];
     const hasDragAbove = history.actions.some((a) => a.kind === "move" && a.after === null && !a.pin);
     if (hasDragAbove && history.actions.some((a) => a.kind === "playNow")) r.push("drag-above-pinned");
+    // The episode played with Play now is later moved below another one itself.
+    const played = new Set(history.actions.filter((a) => a.kind === "playNow").map((a) => a.ep));
+    if (history.actions.some((a) => a.kind === "move" && !a.pin && a.after !== null && played.has(a.ep))) {
+      r.push("drag-pinned-head-down");
+    }
     if (history.actions.some((a) => a.kind === "move" && a.pin && a.after !== null)) {
       r.push("move-pin-with-non-null-after");
     }
@@ -860,6 +895,8 @@ oracleProperty({
       "exact-timestamp-ties",
       "clear-partial-lww",
       "stale-add-blocked-by-tombstone",
+      "re-add-at-its-last-change",
+      "stale-remove-after-move",
     ],
     constructed: [
       {
@@ -988,6 +1025,32 @@ oracleProperty({
           ],
         }),
       },
+      {
+        // Added at 10, then added again at exactly 10 from another device: the tie goes to the
+        // later arrival, so it moves to the bottom.
+        name: "re-add-at-the-same-time-as-its-last-change-moves-it",
+        enters: ["re-add-at-its-last-change"],
+        build: (): QueueHistory => ({
+          actions: [
+            { kind: "add", ep: 0, position: "bottom", tick: 10 },
+            { kind: "add", ep: 1, position: "bottom", tick: 11 },
+            { kind: "add", ep: 0, position: "bottom", tick: 10 },
+          ],
+        }),
+      },
+      {
+        // Moved at 30; a remove from 20 arrives afterwards. The move is the newer change, so it stays.
+        name: "remove-older-than-a-move-leaves-it",
+        enters: ["stale-remove-after-move"],
+        build: (): QueueHistory => ({
+          actions: [
+            { kind: "add", ep: 0, position: "bottom", tick: 10 },
+            { kind: "add", ep: 1, position: "bottom", tick: 11 },
+            { kind: "move", ep: 0, after: 1, before: null, pin: false, tick: 30 },
+            { kind: "remove", ep: 0, tick: 20 },
+          ],
+        }),
+      },
     ],
   },
   model: runModel,
@@ -1036,7 +1099,14 @@ oracleProperty({
     if (steps.some((s, i) => history.actions[i]?.kind === "add" && s.ret === false)) {
       r.push("stale-add-blocked-by-tombstone");
     }
-    return r;
+    // An add of an episode already queued, stamped at the same time as that row's last change.
+    const lastChange = new Map<number, number>();
+    history.actions.forEach((a) => {
+      if (a.kind === "add" && lastChange.get(a.ep) === a.tick) r.push("re-add-at-its-last-change");
+      if (a.kind === "add" || a.kind === "move") lastChange.set(a.ep, a.tick);
+      if (a.kind === "remove" && (lastChange.get(a.ep) ?? Infinity) > a.tick) r.push("stale-remove-after-move");
+    });
+    return [...new Set(r)];
   },
   driver: driveQueue,
   check: (_history, trace, expected) => {
@@ -1120,6 +1190,7 @@ oracleProperty({
       "stale-pin-after-readd-and-remove",
       "newer-pin-still-wins-after-later-unpinned-remove",
       "re-pin-and-remove-twice-with-tie",
+      "newer-pin-wins-after-two-later-unpinned-removes",
     ],
     constructed: [
       {
@@ -1192,6 +1263,22 @@ oracleProperty({
           ],
         }),
       },
+      {
+        // Removed while playing at 30, then removed again at 45 and 50 while gone: those later
+        // removes must keep the playing watermark at 30, so a pin from 35 still wins.
+        name: "pinned-removed-then-two-unpinned-removes-newer-pin-wins",
+        enters: ["newer-pin-wins-after-two-later-unpinned-removes"],
+        build: (): QueueHistory => ({
+          actions: [
+            { kind: "add", ep: 1, position: "bottom", tick: 2 },
+            { kind: "playNow", ep: 0, tick: 20 },
+            { kind: "remove", ep: 0, tick: 30 },
+            { kind: "remove", ep: 0, tick: 45 },
+            { kind: "remove", ep: 0, tick: 50 },
+            { kind: "move", ep: 1, after: null, before: undefined, pin: true, tick: 35 },
+          ],
+        }),
+      },
     ],
   },
   model: runModel,
@@ -1201,7 +1288,9 @@ oracleProperty({
     if (kinds.includes("playNow") && kinds.includes("remove") && kinds.includes("markPlayed")) {
       r.push("stale-pin-after-setPlayed-on-removed-head");
     }
-    if (kinds.filter((k) => k === "remove").length >= 2 && kinds.includes("playNow")) {
+    if (kinds.filter((k) => k === "remove").length >= 3 && kinds.includes("playNow")) {
+      r.push("newer-pin-wins-after-two-later-unpinned-removes");
+    } else if (kinds.filter((k) => k === "remove").length >= 2 && kinds.includes("playNow")) {
       if (history.actions.some((a) => a.kind === "move" && a.pin && a.tick === 40)) {
         r.push("re-pin-and-remove-twice-with-tie");
       } else if (history.actions.some((a) => a.kind === "move" && a.pin && a.tick === 35)) {
@@ -1286,7 +1375,7 @@ oracleProperty({
   owns: ["convex/lib/queue.ts", "convex/lib/state.ts#setPlayed"],
   law: {
     statement:
-      "For every sequence of queue calls and setPlayedState calls (played and unplayed, with out-of-order client timestamps), setPlayedState(ep, true, t) takes ep out of Up Next exactly as queue:remove(ep, t) would, whichever order the calls arrive in: an add or move stamped before t that arrives later doesn't bring it back, one stamped after t does, and the played mark's own return value stays last-writer-wins on t.",
+      "For every sequence of queue calls and setPlayedState calls (played and unplayed, with out-of-order client timestamps), setPlayedState(ep, true, t) takes ep out of Up Next exactly as queue:remove(ep, t) would, whichever order the calls arrive in: an add or playNow stamped before t that arrives later doesn't bring it back, one stamped after t does (a move only reorders a row that exists), the removal record names the row the finish removed, and the played mark's own return value stays last-writer-wins on t.",
     authority:
       "Decision by Mike Cann (GitHub mikecann), 2026-12-08: when you finish an episode it always leaves Up Next, even if another device added it earlier while offline and only syncs afterwards; docs/api.md setPlayedState",
     limits:
@@ -1297,7 +1386,7 @@ oracleProperty({
     runs: 25,
     bases: 1,
     fixedSeeds: FIXED_SEEDS,
-    states: ["repeat-finish-then-older-add", "stale-finish-then-older-add", "played-mark-tie"],
+    states: ["repeat-finish-then-older-add", "stale-finish-then-older-add", "played-mark-tie", "stale-unplay-after-finish"],
     constructed: [
       {
         // Finished on the phone at 30, finished again from history at 50; the iPad's add from 40
@@ -1342,6 +1431,17 @@ oracleProperty({
           ],
         }),
       },
+      {
+        // Finished at 30; an "unplayed" from 20 arrives afterwards and loses (returns false).
+        name: "unplay-older-than-the-finish-arrives-after-it",
+        enters: ["stale-unplay-after-finish"],
+        build: (): QueueHistory => ({
+          actions: [
+            { kind: "markPlayed", ep: 0, tick: 30 },
+            { kind: "markUnplayed", ep: 0, tick: 20 },
+          ],
+        }),
+      },
     ],
   },
   model: runModel,
@@ -1352,6 +1452,9 @@ oracleProperty({
     if (marks.some((a, i) => marks.slice(i + 1).some((b) => b.ep === a.ep && b.tick === a.tick && b.kind !== a.kind))) {
       r.push("played-mark-tie");
     }
+    if (marks.some((a, i) => a.kind === "markPlayed" && marks.slice(i + 1).some((b) => b.ep === a.ep && b.kind === "markUnplayed" && b.tick < a.tick))) {
+      r.push("stale-unplay-after-finish");
+    }
     return r;
   },
   driver: driveQueue,
@@ -1361,6 +1464,9 @@ oracleProperty({
       const obs = steps[i]!;
       const exp = expected[i]!;
       if (!obs.ok) return violation(`step[${i}]`, `call threw ${obs.error}`, "finish-leaves-up-next");
+      if (obs.removedDocIdMatches === false) {
+        return violation(`step[${i}]`, "the removal record doesn't name the row the finish removed", "finish-leaves-up-next");
+      }
       const d = differs(
         `step[${i}]`,
         "finish-leaves-up-next",
@@ -1372,6 +1478,17 @@ oracleProperty({
     return pass;
   },
   calibrations: [
+    {
+      name: "rejects a finish whose removal record names another row",
+      law: "finish-leaves-up-next",
+      history: { constructed: "played-and-unplayed-at-the-same-time" },
+      corrupt: (trace) => {
+        const steps = [...readSteps(trace)];
+        const finish = steps[1]!;
+        if (finish.ok) steps[1] = { ...finish, removedDocIdMatches: false };
+        return [{ checkpoint: "steps", value: steps }];
+      },
+    },
     {
       name: "rejects an older add landing after a repeat finish",
       law: "finish-leaves-up-next",
