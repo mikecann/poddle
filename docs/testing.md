@@ -12,6 +12,7 @@ How Poddle is tested, and how the end-to-end suites' isolated world works. `AGEN
 | App journeys | `features/app/*.feature` + `PoddleUITests/` (XCUITest) | `npm run test:e2e:ios` |
 | Website journeys | `features/web/*.feature` + `e2e/web/` (playwright-bdd) | `npm run test:e2e:web` |
 | Devices syncing at once | `tests/syncSim.test.ts` (fast-check + `convex-test`): several devices with wrong clocks and late, repeated sends, checked against "the newest change wins". A failure prints the run as a story and a seed (`SYNC_SIM_SEED=…`); `SYNC_SIM_RUNS` runs more | `npm test` |
+| The app's sync on several devices | `Packages/PoddleKit/Tests/PoddleKitTests/SyncSimulationTests.swift`: real `LiveStore`s (outbox, cache, catch-up) and players on skewed clocks, going on and offline against a fake server, checked against the server and against where each episode was last played to. `SYNC_SIM_SEED`, `SYNC_SIM_RUNS` (25 by default) and `SYNC_SIM_DEBUG` (prints each cache) | `swift test` in `Packages/PoddleKit` |
 | BDD pairing and drift | `scripts/verify-bdd-pairing.mjs`, `scripts/bdd-drift.mjs` | `npm run check` |
 
 ## Features and steps
