@@ -57,6 +57,8 @@ public actor LiveStore: PoddleDataSource {
     private var confirmed: [OutboxEntry] = []
     /// Once `queue:upNext` has answered, it owns the queue and catch-up leaves it alone.
     private var liveQueue = false
+    /// Queue rows a full queue read has returned so far, while one is running.
+    private var queueRebuild: Set<String>?
     private var liveGlobal = false
 
     private var listeners: [UUID: AsyncStream<LibrarySnapshot>.Continuation] = [:]
@@ -458,7 +460,14 @@ public actor LiveStore: PoddleDataSource {
         let entriesBefore = Set(confirmed.map(\.id))
         do {
             for table in Self.syncTables {
-                let since = fresh ? 0 : cache.since[table] ?? 0
+                var since = fresh ? 0 : cache.since[table] ?? 0
+                // Rows cached by a build before they carried their server time can't be matched
+                // against a tombstone for another row, so read the whole queue once and keep only
+                // what the server still has. A fresh pass does the same.
+                let rebuild = table == "queueItems" && !liveQueue
+                    && (since == 0 || cache.snapshot.queue.contains { $0.serverUpdatedAt == nil })
+                if rebuild { since = 0; queueRebuild = [] }
+                defer { if rebuild { queueRebuild = nil } }
                 var cursor: JSONValue = .null
                 var maxSeen = since
                 while true {
@@ -471,6 +480,10 @@ public actor LiveStore: PoddleDataSource {
                     let done = try applySyncPage(table, data, maxSeen: &maxSeen, cursor: &cursor)
                     changed()
                     if done { break }
+                }
+                if rebuild, !liveQueue, let kept = queueRebuild {
+                    cache.snapshot.queue.removeAll { !kept.contains($0.id) }
+                    changed()
                 }
                 cache.since[table] = maxSeen
             }
@@ -530,6 +543,7 @@ public actor LiveStore: PoddleDataSource {
             let p = try page(QueueItemDoc.self)
             if !liveQueue {
                 for d in p.page {
+                    queueRebuild?.insert(d._id)
                     cache.snapshot.queue.removeAll { $0.id == d._id || $0.episodeId == d.episodeId }
                     cache.snapshot.queue.append(d.model)
                 }

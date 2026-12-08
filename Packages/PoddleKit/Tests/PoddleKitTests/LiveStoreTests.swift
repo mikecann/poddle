@@ -523,6 +523,36 @@ private actor Titles {
         #expect(await store.cachedState.snapshot.queue.map(\.id) == ["qC"])
     }
 
+    /// Rows cached by an older build carry no server time, so a tombstone naming another row
+    /// can't clear them. The first catch-up after the upgrade reads the whole queue and drops
+    /// whatever the server no longer has.
+    @Test func rowsCachedWithoutTheirTimeAreCheckedAgainstTheWholeQueue() async throws {
+        let fake = FakeTransport()
+        let pass = Counter()
+        fake.respond = { name, args in
+            guard name == "sync:changes", let table = args["table"]?.string else { return Data("null".utf8) }
+            let json: String
+            switch (table, pass.value) {
+            case ("queueItems", 0):
+                json = #"{"page":[{"_id":"qA","episodeId":"e1","orderKey":"a1","addedAt":1,"addedBy":"manual"},{"_id":"qC","episodeId":"e2","orderKey":"a2","addedAt":1,"addedBy":"manual"}],"isDone":true,"continueCursor":"x","maxUpdatedAt":100}"#
+            case ("queueItems", _):
+                #expect(args["since"]?.number == 0, "the queue wasn't read from the start")
+                json = #"{"page":[{"_id":"qC","episodeId":"e2","orderKey":"a2","addedAt":1,"addedBy":"manual","updatedAt":100}],"isDone":true,"continueCursor":"x","maxUpdatedAt":100}"#
+            default:
+                json = #"{"page":[],"isDone":true,"continueCursor":"","maxUpdatedAt":null}"#
+            }
+            if table == "deletions" { pass.value += 1 }
+            return Data(json.utf8)
+        }
+        let disk = tempDisk()
+        defer { disk.erase() }
+        let store = makeStore(fake, disk)
+        await store.catchUp()
+        #expect(await store.cachedState.snapshot.queue.map(\.id) == ["qA", "qC"])
+        await store.catchUp()
+        #expect(await store.cachedState.snapshot.queue.map(\.id) == ["qC"])
+    }
+
     /// A background wake lands while the connection's own catch-up is still running. `catchUp`
     /// would return straight away, before anything the wake was for is in the cache.
     @Test func syncNowWaitsForAPassInFlightThenRunsItsOwn() async throws {
