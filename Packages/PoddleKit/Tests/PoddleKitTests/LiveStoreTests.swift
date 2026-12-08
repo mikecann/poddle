@@ -65,7 +65,8 @@ private func makeStore(_ fake: FakeTransport, _ disk: LiveDisk, clock: TickingCl
         _ = await store.snapshots()
         for i in 1...4 { try await store.send(.setArchived(episodeId: "ep\(i)", true)) }
         #expect(await eventually { await store.pendingEntries.isEmpty })
-        #expect(fake.mutations.map { $0.args["episodeId"] } == ["ep1", "ep2", "ep3", "ep4"])
+        // Each archive is its state and its Up Next removal.
+        #expect(fake.mutations.map { $0.args["episodeId"] } == ["ep1", "ep1", "ep2", "ep2", "ep3", "ep3", "ep4", "ep4"])
         #expect(await store.failedEntries.isEmpty)
         await store.stop()
     }
@@ -105,7 +106,7 @@ private func makeStore(_ fake: FakeTransport, _ disk: LiveDisk, clock: TickingCl
         try await store.send(.setStarred(episodeId: "ep2", true))
         #expect(await eventually { await store.pendingEntries.isEmpty })
         // Both went through, in order, and nothing was parked (or silently reverted).
-        #expect(fake.mutations.map(\.name) == ["episodes:setArchivedState", "episodes:setStarredState"])
+        #expect(fake.mutations.map(\.name) == ["episodes:setArchivedState", "queue:remove", "episodes:setStarredState"])
         #expect(await store.failedEntries.isEmpty)
         await store.stop()
     }
@@ -351,6 +352,16 @@ private func makeStore(_ fake: FakeTransport, _ disk: LiveDisk, clock: TickingCl
         let queued = base.queue[1].episodeId
         let calls = LiveStore.calls(for: .setArchived(episodeId: queued, true), at: 5, base: base, deviceId: "d")
         #expect(calls.map(\.name) == ["episodes:setArchivedState", "queue:remove"])
+    }
+
+    /// Another device may have added it offline, where this one can't see yet: the removal still
+    /// goes, so that add (stamped earlier) can't bring an archived episode back into Up Next.
+    @Test func archivingAnEpisodeThisDeviceDoesntSeeQueuedStillRemovesIt() {
+        let notQueued = base.episodes.keys.first { !base.isQueued($0) }!
+        let calls = LiveStore.calls(for: .setArchived(episodeId: notQueued, true), at: 5, base: base, deviceId: "d")
+        #expect(calls.map(\.name) == ["episodes:setArchivedState", "queue:remove"])
+        let unarchive = LiveStore.calls(for: .setArchived(episodeId: notQueued, false), at: 6, base: base, deviceId: "d")
+        #expect(unarchive.map(\.name) == ["episodes:setArchivedState"])
     }
 
     @Test func markOlderPlayedUsesBeforePubDate() {

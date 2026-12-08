@@ -776,8 +776,10 @@ public actor LiveStore: PoddleDataSource {
 
         case let .setArchived(episodeId, archived):
             var calls = [OutboxCall("episodes:setArchivedState", ["episodeId": .string(episodeId), "archived": .bool(archived), "at": at])]
-            // Locally, archiving also takes it out of Up Next; the server leaves the queue alone.
-            if archived && base.isQueued(episodeId) {
+            // Archiving also takes it out of Up Next; the server leaves the queue alone. Sent even when
+            // this device doesn't see it queued: another one may have added it offline, and the
+            // removal is what stops that earlier add landing after the archive.
+            if archived {
                 calls.append(OutboxCall("queue:remove", ["episodeId": .string(episodeId), "at": at]))
             }
             return calls

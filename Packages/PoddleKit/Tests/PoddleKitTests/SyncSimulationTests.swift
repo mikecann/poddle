@@ -393,13 +393,51 @@ private func randomOp(_ rng: inout SplitMix) -> SimOp {
     }
 }
 
-private func waitSettled(_ devices: [SimDevice]) async {
+/// Whether every device sent all it had and caught up.
+private func waitSettled(_ devices: [SimDevice]) async -> Bool {
+    var settled = false
     for _ in 0..<3 {
         for d in devices { await d.store.syncNow() }
-        _ = await eventually {
+        settled = await eventually {
             for d in devices where !(await d.store.isSettled) { return false }
             return true
         }
+    }
+    return settled
+}
+
+/// The library fields and Up Next membership the ops touch.
+struct SimLibrary: Equatable {
+    var played: [String: Bool] = [:], starred: [String: Bool] = [:], archived: [String: Bool] = [:]
+    var queued: Set<String> = []
+
+    init() {}
+    init(_ server: (states: [String: SimServer.State], queued: Set<String>)) {
+        for e in libraryEpisodes {
+            let s = server.states[e] ?? SimServer.State()
+            played[e] = s.played; starred[e] = s.starred; archived[e] = s.archived
+        }
+        queued = server.queued.intersection(libraryEpisodes)
+    }
+    init(_ view: LibrarySnapshot) {
+        for e in libraryEpisodes {
+            let s = view.state(e)
+            played[e] = s.played; starred[e] = s.isStarred; archived[e] = s.archived
+        }
+        queued = Set(view.queue.map(\.episodeId)).intersection(libraryEpisodes)
+    }
+
+    /// What `other` shows differently, said as `who` showing it.
+    func differences(_ who: String, _ other: SimLibrary, _ whose: String) -> [String] {
+        var out: [String] = []
+        for e in libraryEpisodes {
+            for (field, mine, theirs) in [("played", played, other.played), ("starred", starred, other.starred), ("archived", archived, other.archived)]
+            where (theirs[e] ?? false) != (mine[e] ?? false) {
+                out.append("\(who) shows \(e) \(field)=\(theirs[e] ?? false), \(whose) \(mine[e] ?? false)")
+            }
+        }
+        if other.queued != queued { out.append("\(who) shows Up Next \(other.queued.sorted()), \(whose) \(queued.sorted())") }
+        return out
     }
 }
 
@@ -414,6 +452,11 @@ private func runOnce(seed: UInt64) async throws -> [String] {
     var story = devices.map { "\($0.name) clock \(Int($0.skew / 1000)) s" }
     // The last place each player episode was actually played to, by true time.
     var truth: [String: Double] = [:]
+    // What the library should end up as, from the ops alone: their stamps run in true-time order
+    // (see `skews`), so the last op on each field wins. Not read back from the server, so an edit a
+    // device lost shows up here.
+    var expected = SimLibrary()
+    var problems: [String] = []
     let steps = Int.random(in: 4...30, using: &rng)
     for _ in 0..<steps {
         clock.advance(Millis(Int.random(in: 2...30, using: &rng)) * 60_000)
@@ -421,11 +464,23 @@ private func runOnce(seed: UInt64) async throws -> [String] {
         let op = randomOp(&rng)
         story.append("\(d.name): \(op)")
         switch op {
-        case let .played(e, v): try await d.store.send(.setPlayed(episodeId: e, v))
-        case let .starred(e, v): try await d.store.send(.setStarred(episodeId: e, v))
-        case let .archived(e, v): try await d.store.send(.setArchived(episodeId: e, v))
-        case let .enqueue(e): try await d.store.send(.enqueue(episodeId: e, position: .last))
-        case let .remove(e): try await d.store.send(.removeFromQueue(episodeId: e))
+        case let .played(e, v):
+            try await d.store.send(.setPlayed(episodeId: e, v))
+            expected.played[e] = v
+            if v { expected.queued.remove(e) }
+        case let .starred(e, v):
+            try await d.store.send(.setStarred(episodeId: e, v))
+            expected.starred[e] = v
+        case let .archived(e, v):
+            try await d.store.send(.setArchived(episodeId: e, v))
+            expected.archived[e] = v
+            if v { expected.queued.remove(e) }  // archiving leaves Up Next too
+        case let .enqueue(e):
+            try await d.store.send(.enqueue(episodeId: e, position: .last))
+            expected.queued.insert(e)
+        case let .remove(e):
+            try await d.store.send(.removeFromQueue(episodeId: e))
+            expected.queued.remove(e)
         case let .load(p): try await d.load(p)
         case let .play(seconds):
             guard let p = d.loaded else { break }
@@ -436,31 +491,40 @@ private func runOnce(seed: UInt64) async throws -> [String] {
         case .online: d.transport.online = true
         }
         // Let what's online reach the server before the next step, as a real minute would.
-        if d.transport.online { _ = await eventually { await d.store.isSettled } }
+        if d.transport.online, !(await eventually { await d.store.isSettled }) {
+            problems.append("step \(story.count - 3): \(d.name) never finished sending")
+        }
+        // One device catches up now and then, and must show what the server has at that moment,
+        // so a mistake a later edit would paper over is caught when it happens. Only one, so the
+        // others still go a while between catch-ups.
+        let checked = devices.randomElement(using: &rng)!
+        if checked.transport.online {
+            await checked.store.syncNow()
+            if await eventually({ await checked.store.isSettled }) {
+                let now = SimLibrary(await checked.store.snapshotNow())
+                problems += SimLibrary(server.snapshot).differences("step \(story.count - 3): \(checked.name)", now, "server")
+            } else {
+                problems.append("step \(story.count - 3): \(checked.name) never finished catching up")
+            }
+        }
     }
 
     // Everyone back online and caught up, players paused and looking for newer places.
     for d in devices { d.transport.online = true }
-    await waitSettled(devices)
+    var settled = await waitSettled(devices)
     for d in devices { await d.tick() }
-    await waitSettled(devices)
+    settled = await waitSettled(devices) && settled
+    if !settled { problems.append("the devices never finished sending and catching up") }
 
-    var problems: [String] = []
     let server_ = server.snapshot
+    problems += expected.differences("the server", SimLibrary(server_), "the ops say")
     for (p, position) in truth {
         let held = server_.states[p]?.position ?? 0
         if abs(held - position) > 1 { problems.append("\(p): server holds \(held) s, but it was last played to \(position) s") }
     }
     for d in devices {
         let view = await d.store.snapshotNow()
-        for e in libraryEpisodes {
-            let s = view.state(e), truth = server_.states[e] ?? SimServer.State()
-            if s.played != truth.played { problems.append("\(d.name) shows \(e) played=\(s.played), server \(truth.played)") }
-            if s.isStarred != truth.starred { problems.append("\(d.name) shows \(e) starred=\(s.isStarred), server \(truth.starred)") }
-            if s.archived != truth.archived { problems.append("\(d.name) shows \(e) archived=\(s.archived), server \(truth.archived)") }
-        }
-        let queued = Set(view.queue.map(\.episodeId))
-        if queued != server_.queued { problems.append("\(d.name) shows Up Next \(queued.sorted()), server \(server_.queued.sorted())") }
+        problems += expected.differences(d.name, SimLibrary(view), "the ops say")
         if let p = d.loaded, let held = server_.states[p]?.position, abs(d.engine - held) > 1 {
             problems.append("\(d.name)'s player sits at \(d.engine) s in \(p), server holds \(held) s")
         }
