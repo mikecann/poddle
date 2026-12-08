@@ -335,7 +335,7 @@ final class SimDevice: @unchecked Sendable {
     // EnginePlayer.adoptNewerPosition, paused with the episode loaded.
     func tick() async {
         guard let ep = loaded, var s = synced else { return }
-        let newer = s.newerPlace(in: await state(ep))
+        let newer = s.newerPlace(in: await state(ep), device: name)
         synced = s
         guard let newer else { return }
         engine = newer.position
@@ -410,6 +410,11 @@ private func waitSettled(_ devices: [SimDevice]) async -> Bool {
 struct SimLibrary: Equatable {
     var played: [String: Bool] = [:], starred: [String: Bool] = [:], archived: [String: Bool] = [:]
     var queued: Set<String> = []
+    /// Episodes a finish took out of Up Next. The backend only records that removal when the
+    /// finish arrives as the newest played mark or finds the episode queued, so an older add
+    /// arriving after a newer "unplayed" can still land: a known gap (tests/syncSim.test.ts).
+    /// Their membership is checked against the server instead, until the next add or remove.
+    var finishRemoved: Set<String> = []
 
     init() {}
     init(_ server: (states: [String: SimServer.State], queued: Set<String>)) {
@@ -436,7 +441,8 @@ struct SimLibrary: Equatable {
                 out.append("\(who) shows \(e) \(field)=\(theirs[e] ?? false), \(whose) \(mine[e] ?? false)")
             }
         }
-        if other.queued != queued { out.append("\(who) shows Up Next \(other.queued.sorted()), \(whose) \(queued.sorted())") }
+        let settled = libraryEpisodes.filter { !finishRemoved.contains($0) }
+        if other.queued.intersection(settled) != queued.intersection(settled) { out.append("\(who) shows Up Next \(other.queued.sorted()), \(whose) \(queued.sorted())") }
         return out
     }
 }
@@ -467,20 +473,22 @@ private func runOnce(seed: UInt64) async throws -> [String] {
         case let .played(e, v):
             try await d.store.send(.setPlayed(episodeId: e, v))
             expected.played[e] = v
-            if v { expected.queued.remove(e) }
+            if v, expected.queued.remove(e) != nil { expected.finishRemoved.insert(e) }
         case let .starred(e, v):
             try await d.store.send(.setStarred(episodeId: e, v))
             expected.starred[e] = v
         case let .archived(e, v):
             try await d.store.send(.setArchived(episodeId: e, v))
             expected.archived[e] = v
-            if v { expected.queued.remove(e) }  // archiving leaves Up Next too
+            if v { expected.queued.remove(e); expected.finishRemoved.remove(e) }  // archiving sends a removal too
         case let .enqueue(e):
             try await d.store.send(.enqueue(episodeId: e, position: .last))
             expected.queued.insert(e)
+            expected.finishRemoved.remove(e)
         case let .remove(e):
             try await d.store.send(.removeFromQueue(episodeId: e))
             expected.queued.remove(e)
+            expected.finishRemoved.remove(e)
         case let .load(p): try await d.load(p)
         case let .play(seconds):
             guard let p = d.loaded else { break }
@@ -525,6 +533,7 @@ private func runOnce(seed: UInt64) async throws -> [String] {
     for d in devices {
         let view = await d.store.snapshotNow()
         problems += expected.differences(d.name, SimLibrary(view), "the ops say")
+        problems += SimLibrary(server_).differences(d.name, SimLibrary(view), "server")
         if let p = d.loaded, let held = server_.states[p]?.position, abs(d.engine - held) > 1 {
             problems.append("\(d.name)'s player sits at \(d.engine) s in \(p), server holds \(held) s")
         }
