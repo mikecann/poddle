@@ -104,6 +104,7 @@ type QueueAction =
     }
   | { readonly kind: "remove"; readonly ep: number; readonly tick: number }
   | { readonly kind: "markPlayed"; readonly ep: number; readonly tick: number }
+  | { readonly kind: "markUnplayed"; readonly ep: number; readonly tick: number }
   | { readonly kind: "clear"; readonly tick: number }
   | {
       readonly kind: "setOrder";
@@ -197,6 +198,14 @@ const actionArb: fc.Arbitrary<QueueAction> = fc.oneof(
     weight: 1,
     arbitrary: fc.record({
       kind: fc.constant("markPlayed" as const),
+      ep: epArb,
+      tick: tickArb,
+    }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant("markUnplayed" as const),
       ep: epArb,
       tick: tickArb,
     }),
@@ -455,20 +464,19 @@ function runModel(history: QueueHistory): ReadonlyArray<ModelStepResult> {
       case "remove":
         ret = doRemove(action.ep, at);
         break;
-      case "markPlayed": {
+      case "markPlayed":
+      case "markUnplayed": {
+        const played = action.kind === "markPlayed";
+        // Finishing takes it out of Up Next exactly as a remove at the same time would, whatever
+        // order the played marks arrive in (Decision by Mike Cann, 2026-12-08).
+        if (played) doRemove(action.ep, at);
+        // The played mark itself is last-writer-wins on the client's time; it reports a change.
         const cur = playedState.get(action.ep) ?? { played: false, updatedAt: 0 };
         if (at < cur.updatedAt) {
-          if (list.some((x) => x.ep === action.ep)) doRemove(action.ep, at);
-          ret = false;
-        } else if (cur.played) {
-          cur.updatedAt = at;
-          playedState.set(action.ep, cur);
-          if (list.some((x) => x.ep === action.ep)) doRemove(action.ep, at);
           ret = false;
         } else {
-          playedState.set(action.ep, { played: true, updatedAt: at });
-          doRemove(action.ep, at);
-          ret = true;
+          playedState.set(action.ep, { played, updatedAt: at });
+          ret = cur.played !== played;
         }
         break;
       }
@@ -609,9 +617,10 @@ async function driveQueue(
             break;
           }
           case "markPlayed":
+          case "markUnplayed":
             ret = await t.mutation(api.episodes.setPlayedState, {
               episodeId: episodeIds[action.ep]!,
-              played: true,
+              played: action.kind === "markPlayed",
               at,
             });
             break;
@@ -1238,6 +1247,146 @@ oracleProperty({
           view: [{ ep: 1, pinned: true }],
           orderKeys: ["a0"],
           updatedAts: [1],
+          queueOrder: "manual",
+        };
+        return [{ checkpoint: "steps", value: steps }];
+      },
+    },
+  ],
+});
+
+// ---------------------------------------------------------------------------
+// Law 5: Finishing an episode takes it out of Up Next as of the finish
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether a finish of `ep` that arrives at `index` is one the played mark alone wouldn't act on:
+ * a newer mark arrived first (a stale finish), or the episode was already finished (a repeat).
+ * Paired with an add of the same episode, stamped before the finish but arriving after it.
+ */
+function finishReach(history: QueueHistory): string[] {
+  const r = new Set<string>();
+  history.actions.forEach((a, i) => {
+    if (a.kind !== "markPlayed") return;
+    const earlier = history.actions.slice(0, i).filter(
+      (b) => (b.kind === "markPlayed" || b.kind === "markUnplayed") && b.ep === a.ep,
+    );
+    const lateAdd = history.actions
+      .slice(i + 1)
+      .some((b) => (b.kind === "add" || b.kind === "playNow") && b.ep === a.ep && b.tick < a.tick);
+    if (!lateAdd) return;
+    if (earlier.some((b) => b.tick > a.tick)) r.add("stale-finish-then-older-add");
+    else if (earlier.some((b) => b.kind === "markPlayed")) r.add("repeat-finish-then-older-add");
+  });
+  return [...r];
+}
+
+oracleProperty({
+  id: "queue.finish-leaves-up-next",
+  owns: ["convex/lib/queue.ts", "convex/lib/state.ts#setPlayed"],
+  law: {
+    statement:
+      "For every sequence of queue calls and setPlayedState calls (played and unplayed, with out-of-order client timestamps), setPlayedState(ep, true, t) takes ep out of Up Next exactly as queue:remove(ep, t) would, whichever order the calls arrive in: an add or move stamped before t that arrives later doesn't bring it back, one stamped after t does, and the played mark's own return value stays last-writer-wins on t.",
+    authority:
+      "Decision by Mike Cann (GitHub mikecann), 2026-12-08: when you finish an episode it always leaves Up Next, even if another device added it earlier while offline and only syncs afterwards; docs/api.md setPlayedState",
+    limits:
+      "The Inbox, Stats completions and the played mark's other fields belong to setPlayed's own contract and aren't observed here. Client timestamps stay in the past relative to Date.now().",
+  },
+  histories: {
+    arbitrary: historyArb,
+    runs: 25,
+    bases: 1,
+    fixedSeeds: FIXED_SEEDS,
+    states: ["repeat-finish-then-older-add", "stale-finish-then-older-add", "played-mark-tie"],
+    constructed: [
+      {
+        // Finished on the phone at 30, finished again from history at 50; the iPad's add from 40
+        // arrives last. The second finish is the newest change, so it stays out; an add at 60 lands.
+        name: "repeat-finish-then-older-add-arrives",
+        enters: ["repeat-finish-then-older-add"],
+        build: (): QueueHistory => ({
+          actions: [
+            { kind: "add", ep: 1, position: "bottom", tick: 2 },
+            { kind: "markPlayed", ep: 0, tick: 30 },
+            { kind: "markPlayed", ep: 0, tick: 50 },
+            { kind: "add", ep: 0, position: "bottom", tick: 40 },
+            { kind: "add", ep: 0, position: "bottom", tick: 60 },
+          ],
+        }),
+      },
+      {
+        // Marked unplayed at 58 arrives before the finish at 45, which arrives before the add at 20:
+        // the finish loses the played mark but still takes it out of Up Next as of 45.
+        name: "finish-after-newer-unplay-then-older-add-arrives",
+        enters: ["stale-finish-then-older-add"],
+        build: (): QueueHistory => ({
+          actions: [
+            { kind: "markUnplayed", ep: 0, tick: 58 },
+            { kind: "markPlayed", ep: 0, tick: 45 },
+            { kind: "add", ep: 0, position: "bottom", tick: 20 },
+            { kind: "playNow", ep: 0, tick: 50 },
+          ],
+        }),
+      },
+      {
+        // Finished and marked unplayed at the same moment: the one that arrives later wins, and
+        // reports a change. The finish still took it out of Up Next as of 30.
+        name: "played-and-unplayed-at-the-same-time",
+        enters: ["played-mark-tie"],
+        build: (): QueueHistory => ({
+          actions: [
+            { kind: "add", ep: 0, position: "bottom", tick: 10 },
+            { kind: "markPlayed", ep: 0, tick: 30 },
+            { kind: "markUnplayed", ep: 0, tick: 30 },
+            { kind: "markPlayed", ep: 0, tick: 30 },
+          ],
+        }),
+      },
+    ],
+  },
+  model: runModel,
+  reached: (history) => {
+    const r = finishReach(history);
+    // Two played marks for one episode at the same time: the later arrival wins (docs/api.md).
+    const marks = history.actions.filter((a) => a.kind === "markPlayed" || a.kind === "markUnplayed");
+    if (marks.some((a, i) => marks.slice(i + 1).some((b) => b.ep === a.ep && b.tick === a.tick && b.kind !== a.kind))) {
+      r.push("played-mark-tie");
+    }
+    return r;
+  },
+  driver: driveQueue,
+  check: (_history, trace, expected) => {
+    const steps = readSteps(trace);
+    for (let i = 0; i < expected.length; i++) {
+      const obs = steps[i]!;
+      const exp = expected[i]!;
+      if (!obs.ok) return violation(`step[${i}]`, `call threw ${obs.error}`, "finish-leaves-up-next");
+      const d = differs(
+        `step[${i}]`,
+        "finish-leaves-up-next",
+        { ret: obs.ret, view: obs.view },
+        { ret: exp.ret, view: exp.view },
+      );
+      if (d) return d;
+    }
+    return pass;
+  },
+  calibrations: [
+    {
+      name: "rejects an older add landing after a repeat finish",
+      law: "finish-leaves-up-next",
+      history: { constructed: "repeat-finish-then-older-add-arrives" },
+      corrupt: (trace) => {
+        const steps = [...readSteps(trace)];
+        steps[3] = {
+          ok: true,
+          ret: true,
+          view: [
+            { ep: 1, pinned: false },
+            { ep: 0, pinned: false },
+          ],
+          orderKeys: ["a0", "a1"],
+          updatedAts: [1, 2],
           queueOrder: "manual",
         };
         return [{ checkpoint: "steps", value: steps }];

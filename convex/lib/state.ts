@@ -2,7 +2,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import type { UserMutationCtx as MutationCtx, UserQueryCtx } from "./auth";
 import { ensureLibraryRow } from "./library";
-import { queueItemFor, removeFromQueue } from "./queue";
+import { removeFromQueue } from "./queue";
 import { applyCompletion } from "./rollups";
 import { resolveGlobalSettings } from "./settings";
 import { localDay, zoneOffsetMinutes } from "./statsMath";
@@ -130,18 +130,13 @@ export async function setPlayed(
 ): Promise<boolean> {
   const countCompletion = opts.countCompletion ?? true;
   const state = await getOrCreateState(ctx, episode);
-  if (at < state.playedUpdatedAt) {
-    // A newer played mark wins, but finishing still takes it out of Up Next unless it was added
-    // or moved there later: Up Next keeps its own clock, so the result can't hang on which
-    // arrived first. Only when it's queued, as below, so nothing else's tombstone moves.
-    if (played && (await queueItemFor(ctx, episode._id))) await removeFromQueue(ctx, episode._id, at);
-    return false;
-  }
+  // Finishing takes it out of Up Next as a remove at `at` would, whether or not the played mark
+  // below wins: Up Next keeps its own clock, so an add stamped before the finish can't land after
+  // it, whichever arrives first (a repeat finish, or one that loses to a newer "unplayed").
+  if (played) await removeFromQueue(ctx, episode._id, at);
+  if (at < state.playedUpdatedAt) return false;
   if (state.played === played) {
     await ctx.db.patch(state._id, { playedUpdatedAt: at });
-    // Finishing an episode you'd already played (playing it again from history)
-    // still takes it out of Up Next, or it comes back on top after it ends.
-    if (played && (await queueItemFor(ctx, episode._id))) await removeFromQueue(ctx, episode._id, at);
     return false;
   }
   if (played) {
@@ -160,7 +155,6 @@ export async function setPlayed(
       });
     }
     await setInbox(ctx, episode, false, at);
-    await removeFromQueue(ctx, episode._id, at);
   } else {
     if (state.playedAt !== undefined && state.countedCompletion !== false) {
       await applyCompletion(ctx, localDay(state.playedAt, await userUtcOffset(ctx, state.playedAt)), -1);

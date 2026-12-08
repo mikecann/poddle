@@ -132,15 +132,11 @@ function newModel(): Model {
 function applyToModel(m: Model, op: Op, at: number) {
   switch (op.kind) {
     case "played": {
-      // Finishing takes it out of Up Next. When the played mark changes, that always moves Up
-      // Next's clock on (a tombstone, even if it wasn't queued); a repeat or a stale finish only
-      // touches an episode that's still queued. (So an add made between two finishes can still
-      // win if it arrives late: a known gap, since moving the tombstone there would also move
-      // the "a playing episode was removed" time hasNewerPin reads.)
+      // Finishing takes it out of Up Next as a remove at the same time would, whether or not the
+      // played mark wins (Decision by Mike Cann, 8 Dec 2026).
       const e = m.eps[op.ep]!;
-      const changes = at >= e.played.at && e.played.value !== op.value;
       write(e.played, op.value, at);
-      if (op.value && (changes || e.queued.value)) write(e.queued, false, at);
+      if (op.value) write(e.queued, false, at);
       return;
     }
     case "starred":
