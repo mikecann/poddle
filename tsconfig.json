@@ -24,6 +24,7 @@
   "include": [
     "tests/**/*.ts",
     "vitest.config.ts",
+    "vitest.oracle.config.ts",
     "e2e/**/*.ts",
     "e2e/**/*.mjs",
     "scripts/*.mjs",

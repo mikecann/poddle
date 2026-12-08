@@ -334,6 +334,8 @@ export default defineSchema({
     episodeId: v.optional(v.id("episodes")),
     /** For queue items: true when the removed row was the pinned playing head, so older offline pins lose to it. */
     wasPinned: v.optional(v.boolean()),
+    /** Client time the item was last removed while pinned, kept separate from `deletedAt` so later unpinned or duplicate removes neither erase nor advance the pin watermark. */
+    pinnedDeletedAt: v.optional(v.number()),
     /** Client time of the delete. */
     deletedAt: v.number(),
     updatedAt: v.number(),

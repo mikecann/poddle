@@ -8,22 +8,23 @@ export function parseDuration(raw: unknown): number | undefined {
   if (raw === undefined || raw === null) return undefined;
   const s = String(raw).trim().toLowerCase();
   if (!s) return undefined;
-  if (/^\d+(\.\d+)?$/.test(s)) return roundSecs(Number(s));
-  if (/^\d+(:\d+){1,2}(\.\d+)?$/.test(s)) {
+  if (/^\d+(?:\.\d+)?$/.test(s)) return roundSecs(Number(s));
+  if (/^\d+(?::\d+){1,2}(?:\.\d+)?$/.test(s)) {
     const parts = s.split(":").map(Number);
     let total = 0;
     for (const p of parts) total = total * 60 + p;
     return roundSecs(total);
   }
-  const iso = /^p?t?(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?$/.exec(s);
-  if (iso && (iso[1] || iso[2] || iso[3]) && s.startsWith("pt")) {
+  const iso = /^pt(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?$/.exec(s);
+  if (iso && (iso[1] || iso[2] || iso[3])) {
     return roundSecs(Number(iso[1] ?? 0) * 3600 + Number(iso[2] ?? 0) * 60 + Number(iso[3] ?? 0));
   }
-  const h = /(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b/.exec(s);
-  const m = /(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)\b/.exec(s);
-  const sec = /(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b/.exec(s);
-  if (h || m || sec) {
-    return roundSecs(Number(h?.[1] ?? 0) * 3600 + Number(m?.[1] ?? 0) * 60 + Number(sec?.[1] ?? 0));
+  const human =
+    /^(?:(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)(?:[\s,]*(?=\d)|$))?(?:(\d+(?:\.\d+)?)\s*(?:minutes?|mins?|m)(?:[\s,]*(?=\d)|$))?(?:(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|s))?$/.exec(
+      s,
+    );
+  if (human && (human[1] || human[2] || human[3])) {
+    return roundSecs(Number(human[1] ?? 0) * 3600 + Number(human[2] ?? 0) * 60 + Number(human[3] ?? 0));
   }
   return undefined;
 }
@@ -32,8 +33,9 @@ export function parseDuration(raw: unknown): number | undefined {
 const MAX_DURATION_SECS = 7 * 86_400;
 
 function roundSecs(n: number): number | undefined {
-  if (!Number.isFinite(n) || n <= 0 || n > MAX_DURATION_SECS) return undefined;
-  return Math.round(n * 1000) / 1000;
+  if (n > MAX_DURATION_SECS) return undefined;
+  const rounded = Math.round(n * 1000) / 1000;
+  return rounded > 0 ? rounded : undefined;
 }
 
 const TZ_ABBREVIATIONS: Record<string, string> = {
@@ -199,8 +201,8 @@ const NAMED_ENTITIES: Record<string, string> = {
 export function decodeEntities(s: string): string {
   return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, body: string) => {
     if (body[0] === "#") {
-      const code = body[1]?.toLowerCase() === "x" ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : m;
+      const code = body.charAt(1).toLowerCase() === "x" ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+      return code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : m;
     }
     return NAMED_ENTITIES[body.toLowerCase()] ?? m;
   });
@@ -219,7 +221,7 @@ export function htmlToText(html: string): string {
 }
 
 export function snippet(html: string | undefined, max = 280): string | undefined {
-  if (!html) return undefined;
+  if (!html || max <= 0) return undefined;
   const text = htmlToText(html).replace(/\n+/g, " ");
   if (!text) return undefined;
   return text.length > max ? truncate(text, max - 1).trimEnd() + "…" : text;
@@ -227,6 +229,7 @@ export function snippet(html: string | undefined, max = 280): string | undefined
 
 /** First `max` UTF-16 units, never splitting an emoji's surrogate pair (Convex rejects lone surrogates). */
 export function truncate(s: string, max: number): string {
+  if (max <= 0) return "";
   if (s.length <= max) return s;
   const code = s.charCodeAt(max - 1);
   return s.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
