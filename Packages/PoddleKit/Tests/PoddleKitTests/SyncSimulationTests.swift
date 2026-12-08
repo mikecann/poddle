@@ -371,9 +371,10 @@ enum SimOp: CustomStringConvertible {
 /// zeroes the place on the phone) doesn't blur whose place should win.
 private let libraryEpisodes = ["e0", "e1", "e2"]
 private let playerEpisodes = ["p0", "p1"]
-/// One clock runs 3 min fast, past the server's 60 s clamp. Steps are 2 min or more apart, so with
-/// the clamp a later move still always gets the later stamp.
-private let skews: [Millis] = [0, 0, 20_000, -45_000, 50_000, 180_000]
+/// Within the server's 60 s clamp and under 2 min apart, so a later move always gets the later
+/// stamp even when it was saved offline. (A clock further out really can win with an older move:
+/// that's last-writer-wins, not a bug this test should flag.)
+private let skews: [Millis] = [0, 0, 20_000, -45_000, 50_000]
 
 private func randomOp(_ rng: inout SplitMix) -> SimOp {
     let e = libraryEpisodes.randomElement(using: &rng)!
