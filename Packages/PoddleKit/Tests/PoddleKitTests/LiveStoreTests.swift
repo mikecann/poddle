@@ -491,6 +491,38 @@ private actor Titles {
         #expect(episodeQueries.allSatisfy { $0.args["token"] == nil })
     }
 
+    /// The server keeps one tombstone per episode, pointed at the row it last removed. An episode
+    /// removed, added back as a new row and removed again between two catch-ups leaves a
+    /// tombstone naming the row this device never saw; the old row it has must still go, and a
+    /// row added after the tombstone must stay. (Found by SyncSimulationTests.)
+    @Test func aTombstoneForAnotherRowStillRemovesTheEpisodesOlderRow() async throws {
+        let fake = FakeTransport()
+        let pass = Counter()
+        fake.respond = { name, args in
+            guard name == "sync:changes", let table = args["table"]?.string else { return Data("null".utf8) }
+            let first = pass.value == 0
+            let json: String
+            switch (table, first) {
+            case ("queueItems", true):
+                json = #"{"page":[{"_id":"qA","episodeId":"e1","orderKey":"a1","addedAt":1,"addedBy":"manual","updatedAt":100},{"_id":"qC","episodeId":"e2","orderKey":"a2","addedAt":1,"addedBy":"manual","updatedAt":100}],"isDone":true,"continueCursor":"x","maxUpdatedAt":100}"#
+            case ("deletions", false):
+                // e1: qA removed, qB added and removed since. e2: an old tombstone the overlap sends again.
+                json = #"{"page":[{"table":"queueItems","docId":"qB","episodeId":"e1","updatedAt":300},{"table":"queueItems","docId":"qOld","episodeId":"e2","updatedAt":50}],"isDone":true,"continueCursor":"x","maxUpdatedAt":300}"#
+            default:
+                json = #"{"page":[],"isDone":true,"continueCursor":"","maxUpdatedAt":null}"#
+            }
+            if table == "deletions" { pass.value += 1 }
+            return Data(json.utf8)
+        }
+        let disk = tempDisk()
+        defer { disk.erase() }
+        let store = makeStore(fake, disk)
+        await store.catchUp()
+        #expect(await store.cachedState.snapshot.queue.map(\.id) == ["qA", "qC"])
+        await store.catchUp()
+        #expect(await store.cachedState.snapshot.queue.map(\.id) == ["qC"])
+    }
+
     /// A background wake lands while the connection's own catch-up is still running. `catchUp`
     /// would return straight away, before anything the wake was for is in the cache.
     @Test func syncNowWaitsForAPassInFlightThenRunsItsOwn() async throws {
@@ -721,4 +753,10 @@ private actor Titles {
         await store.stop()
     }
 
+}
+
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = 0
+    var value: Int { get { lock.lock(); defer { lock.unlock() }; return _value } set { lock.lock(); _value = newValue; lock.unlock() } }
 }

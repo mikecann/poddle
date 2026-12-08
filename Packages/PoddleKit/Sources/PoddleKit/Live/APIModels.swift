@@ -102,11 +102,12 @@ struct QueueItemDoc: Decodable, Sendable {
     var addedAt: Double
     var addedBy: String
     var pinned: Bool?
+    var updatedAt: Double?
 
     var model: QueueItem {
         QueueItem(
             id: _id, episodeId: episodeId, orderKey: orderKey, addedAt: addedAt,
-            addedBy: QueueAddedBy(rawValue: addedBy) ?? .manual, pinned: pinned ?? false
+            addedBy: QueueAddedBy(rawValue: addedBy) ?? .manual, pinned: pinned ?? false, serverUpdatedAt: updatedAt
         )
     }
 }
@@ -136,6 +137,7 @@ struct DeletionDoc: Decodable, Sendable {
     var table: String
     var docId: String
     var episodeId: String?
+    var updatedAt: Double?
 }
 
 struct SyncPage: Decodable, Sendable {

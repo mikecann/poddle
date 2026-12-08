@@ -142,6 +142,12 @@ public actor LiveStore: PoddleDataSource {
 
     private func current() -> LibrarySnapshot { Self.overlay(cache.snapshot, confirmed + outbox.pending) }
 
+    /// What the app shows right now, for tests that need it without waiting for `snapshots()`.
+    func snapshotNow() -> LibrarySnapshot { current() }
+
+    /// Nothing waiting to send and no catch-up running: what tests wait for before comparing devices.
+    var isSettled: Bool { outbox.pending.isEmpty && !syncing && !draining }
+
     // MARK: - Lifecycle
 
     private func startIfNeeded() {
@@ -546,8 +552,17 @@ public actor LiveStore: PoddleDataSource {
         case "deletions":
             let p = try page(DeletionDoc.self)
             if !liveQueue {
-                for d in p.page where d.table == "queueItems" && !d.docId.isEmpty {
-                    cache.snapshot.queue.removeAll { $0.id == d.docId }
+                // The server keeps one tombstone per episode and points it at the row it last removed.
+                // So when an episode was removed, added back as a new row and removed again between
+                // two catch-ups, the tombstone names a row this device never saw, and the old row it
+                // does have would linger. A tombstone written after that row was last changed means
+                // the row is gone too. (A row cached before rows carried their time goes by its id.)
+                for d in p.page where d.table == "queueItems" {
+                    cache.snapshot.queue.removeAll {
+                        if !d.docId.isEmpty && $0.id == d.docId { return true }
+                        guard d.episodeId == $0.episodeId, let rowAt = $0.serverUpdatedAt, let tombAt = d.updatedAt else { return false }
+                        return rowAt < tombAt
+                    }
                 }
             }
             return p.isDone

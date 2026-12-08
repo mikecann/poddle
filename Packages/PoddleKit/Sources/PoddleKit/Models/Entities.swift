@@ -134,10 +134,16 @@ public struct QueueItem: Codable, Sendable, Hashable, Identifiable {
     public var addedBy: QueueAddedBy
     /// True when this episode is explicitly pinned as currently playing at the head of Up Next.
     public var pinned: Bool
+    /// The server's `updatedAt` for this row, when it came from the server: catch-up compares it
+    /// with a tombstone's to tell whether the row is gone.
+    public var serverUpdatedAt: Millis?
 
-    public init(id: String, episodeId: String, orderKey: String, addedAt: Millis, addedBy: QueueAddedBy = .manual, pinned: Bool = false) {
+    public init(
+        id: String, episodeId: String, orderKey: String, addedAt: Millis, addedBy: QueueAddedBy = .manual, pinned: Bool = false,
+        serverUpdatedAt: Millis? = nil
+    ) {
         self.id = id; self.episodeId = episodeId; self.orderKey = orderKey; self.addedAt = addedAt
-        self.addedBy = addedBy; self.pinned = pinned
+        self.addedBy = addedBy; self.pinned = pinned; self.serverUpdatedAt = serverUpdatedAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -148,6 +154,7 @@ public struct QueueItem: Codable, Sendable, Hashable, Identifiable {
         addedAt = try c.decode(Millis.self, forKey: .addedAt)
         addedBy = try c.decode(QueueAddedBy.self, forKey: .addedBy)
         pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        serverUpdatedAt = try c.decodeIfPresent(Millis.self, forKey: .serverUpdatedAt)
     }
 }
 

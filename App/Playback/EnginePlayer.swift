@@ -48,7 +48,7 @@ final class EnginePlayer: PoddlePlayer {
     /// left that spot, whoever moved it (the app, the lock screen, AirPods, CarPlay). Only then is a
     /// save sent: otherwise an iPad holding an old copy would put it over the phone's newer one, with
     /// a newer stamp, and win. The playing device owns the position until it pauses (api.md).
-    @ObservationIgnored private var synced: (store: Double, stamp: Millis, engine: Double)?
+    @ObservationIgnored private var synced: PositionSync?
 
     /// Saved to the store this often while playing (it's also saved on pause, seek and episode change).
     /// Each save is a server round trip, so every 5 s kept the phone's radio awake for whole listens;
@@ -110,7 +110,7 @@ final class EnginePlayer: PoddlePlayer {
         let start = position ?? (saved > 1 ? saved : resolved.skipIntro.value)
         pendingPosition = start
         // A start asked for (a share link's time) is this device's own move; the usual one isn't.
-        synced = (item.state.position, item.state.positionUpdatedAt, position == nil ? start : saved)
+        synced = .loaded(item.state, start: start, saved: saved, asked: position != nil)
         chapters = store.cachedChapters(episodeId)
         apply(resolved)
 
@@ -374,31 +374,26 @@ final class EnginePlayer: PoddlePlayer {
     }
 
     private var isDirty: Bool {
-        guard let synced else { return true }
-        return engine.isPlaying || abs(engine.position - synced.engine) > 0.5
+        PositionSync.isDirty(synced, enginePosition: engine.position, isPlaying: engine.isPlaying)
     }
 
     private func markSynced(_ id: String, engine position: Double) {
-        let state = store.item(id)?.state
-        synced = (state?.position ?? position, state?.positionUpdatedAt ?? 0, position)
+        synced = .saved(store.item(id)?.state, engine: position)
     }
 
     /// Paused and not moved here: take a newer position another device saved (or one the server
     /// had that this device's cache didn't, after a relaunch), so pressing play or switching carries
     /// on from it rather than putting this device's old copy back.
     private func adoptNewerPosition(_ id: String) {
-        guard id == currentEpisodeId, var synced, let state = store.item(id)?.state, !state.played else { return }
-        // Our own save, stamped lower by the server (this device's clock runs ahead): go by its stamp.
-        if abs(state.position - synced.store) <= 1, state.positionUpdatedAt < synced.stamp {
-            synced.stamp = state.positionUpdatedAt
-            self.synced = synced
-        }
-        guard state.positionUpdatedAt > synced.stamp, abs(state.position - synced.store) > 1 else { return }
+        guard id == currentEpisodeId, var synced, let state = store.item(id)?.state else { return }
+        let newer = synced.newerPlace(in: state)
+        self.synced = synced
+        guard let newer else { return }
         guard let loaded = engine.item else {
             // Still loading: start there instead, unless a seek has already moved where it starts.
             guard abs(pendingPosition - synced.engine) <= 0.5 else { return }
-            pendingPosition = state.position
-            self.synced = (state.position, state.positionUpdatedAt, state.position)
+            pendingPosition = newer.position
+            self.synced = PositionSync(store: newer.position, stamp: newer.stamp, engine: newer.position)
             return
         }
         guard loaded.id == id, !playWhenLoaded, !engine.isPlaying, !isDirty else { return }
@@ -416,7 +411,7 @@ final class EnginePlayer: PoddlePlayer {
         } else {
             engine.seek(to: state.position)
         }
-        self.synced = (state.position, state.positionUpdatedAt, engine.position)
+        self.synced = PositionSync(store: state.position, stamp: state.positionUpdatedAt, engine: engine.position)
     }
 
     /// Keeps the engine on the current show's resolved settings and the global skip settings.
