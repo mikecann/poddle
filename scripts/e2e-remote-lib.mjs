@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, copyFileSync, writeFileSync, chmodSync, cpSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync, mkdirSync, copyFileSync, writeFileSync, chmodSync, cpSync, rmSync } from "node:fs";
 import path from "node:path";
 
 // Playwright caches each compiled test file, and its source map, in the system temp folder by
@@ -11,6 +11,25 @@ import path from "node:path";
 export const PLAYWRIGHT_CACHE_DIR = "e2e/.runtime/playwright-transform-cache";
 export const webE2eEnv = (env, root = process.cwd()) => ({ ...env, PWTEST_CACHE_DIR: path.resolve(root, PLAYWRIGHT_CACHE_DIR) });
 
+/**
+ * The external drive a folder lives on, when that drive isn't mounted (unplugged, or not back
+ * after a restart): "/Volumes/TinkerSSD" for "/Volumes/TinkerSSD/poddle-e2e". Null for a folder
+ * on the boot disk, or on a drive that's there. A plain mkdir would fail on it, or worse, make
+ * the folder on the boot disk under /Volumes.
+ */
+export function missingDrive(folder, volumes = "/Volumes") {
+  const inside = path.relative(volumes, path.resolve(folder));
+  if (!inside || inside.startsWith("..") || path.isAbsolute(inside)) return null;
+  const drive = path.join(volumes, inside.split(path.sep)[0]);
+  try {
+    // A link (macOS's "Macintosh HD" -> /) leads somewhere that exists. A real drive is its own
+    // device; an unmounted one is gone, or an empty folder on the boot disk's device.
+    if (realpathSync(drive) !== path.join(realpathSync(volumes), path.basename(drive))) return null;
+    return statSync(drive).dev === statSync(volumes).dev ? drive : null;
+  } catch {
+    return drive;
+  }
+}
 export const quote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
 export const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 export function command(cmd, args, options = {}) {

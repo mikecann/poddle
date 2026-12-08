@@ -4,21 +4,27 @@ import { existsSync, mkdirSync, copyFileSync, rmSync, writeFileSync } from "node
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { command } from "./e2e-remote-lib.mjs";
+import { command, missingDrive } from "./e2e-remote-lib.mjs";
 const scripts = path.dirname(fileURLToPath(import.meta.url));
 const home = os.homedir();
 // On the external SSD, where builds have room (see e2e-remote.mjs).
 const root = process.env.E2E_REMOTE_ROOT ?? "/Volumes/TinkerSSD/poddle-e2e";
-const tools = path.join(root, "tools");
+// The worker, its settings and the reporter live on the boot disk, so a missing work drive still
+// runs the nightly far enough to report that the drive is missing (8 Dec 2026: TinkerSSD didn't
+// come back after a power cut, and cron's node couldn't even find the worker).
+const state = process.env.E2E_NIGHTLY_HOME ?? path.join(home, "Library/Application Support/Poddle E2E");
+const tools = path.join(state, "tools");
 const logs = path.join(home, "Library/Logs/Poddle E2E");
 for (const directory of [tools, logs]) mkdirSync(directory, { recursive: true });
+const gone = missingDrive(root);
+if (gone) console.warn(`${gone} isn't connected; the nightly will report that until it is.`);
 for (const name of ["e2e-remote-worker.mjs", "e2e-remote-lib.mjs"]) {
   const target = path.join(tools, name);
   if (path.join(scripts, name) !== target) copyFileSync(path.join(scripts, name), target);
 }
 const workflow = process.env.E2E_REPORT_WORKFLOW ?? path.resolve(scripts, "../.github/workflows/e2e-nightly-report.yml");
 if (workflow !== path.join(tools, "e2e-nightly-report.yml")) copyFileSync(workflow, path.join(tools, "e2e-nightly-report.yml"));
-const config = path.join(root, "nightly.json");
+const config = path.join(state, "nightly.json");
 writeFileSync(config, JSON.stringify({
   root, repo: process.env.E2E_REMOTE_REPO ?? path.join(home, "dev/me/poddle"),
   simName: process.env.E2E_SIM_NAME ?? "Poddle E2E",
@@ -44,4 +50,6 @@ command("crontab", ["-"], { input: [...kept, line].join("\n") + "\n" });
 try { command("launchctl", ["bootout", `user/${process.getuid()}/${label}`]); } catch { /* Not loaded. */ }
 rmSync(path.join(home, "Library/LaunchAgents", `${label}.plist`), { force: true });
 console.log(command("crontab", ["-l"]).split("\n").filter((l) => l.endsWith(tag)).join("\n"));
-console.log(`Installed nightly run at 03:00 local (crontab). Logs: ${logs}. No suite started.`);
+console.log(`Installed nightly run at 03:00 local (crontab), working in ${root}. Logs: ${logs}. No suite started.`);
+// Earlier installs kept these on the work folder; the crontab no longer points there.
+if (!gone) for (const old of [path.join(root, "tools"), path.join(root, "nightly.json")]) rmSync(old, { recursive: true, force: true });

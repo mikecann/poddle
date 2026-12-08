@@ -3,20 +3,34 @@
 // base64 JSON config so SSH never has to interpolate scenario names as shell code.
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { command, readJson, verifyPackages, relocatePackages, copyPackages, scenarioResults, copyNightlyScreenshots } from "./e2e-remote-lib.mjs";
+import { command, readJson, verifyPackages, relocatePackages, copyPackages, scenarioResults, copyNightlyScreenshots, missingDrive } from "./e2e-remote-lib.mjs";
 
 const config = process.argv[2] === "--nightly"
   ? { ...readJson(process.argv[3]), nightly: true, suite: "both", args: [], runId: String(Date.now()) }
   : JSON.parse(Buffer.from(process.argv[2], "base64").toString("utf8"));
 const { root, repo } = config;
 const git = (...args) => command("git", ["-C", repo, ...args]);
-mkdirSync(root, { recursive: true });
+const tools = path.dirname(fileURLToPath(import.meta.url));
+const startedAt = new Date().toISOString();
 git("fetch", "--prune", "origin");
 const sha = config.nightly ? git("rev-parse", "origin/main") : config.sha;
 if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error("Expected a full commit SHA");
 if (!git("for-each-ref", `--contains=${sha}`, "--format=%(refname)", "refs/remotes/origin")) throw new Error("Requested commit is not on origin");
+const gone = missingDrive(root);
+if (gone) {
+  const error = `The work folder's drive (${gone}) isn't connected, so nothing ran. Reconnect it, or reinstall the nightly with E2E_REMOTE_ROOT on another disk.`;
+  console.error(`[e2e remote] ${error}`);
+  if (config.nightly) {
+    // Not marked handled: it runs again the next night, and the issue stays open until it does.
+    const report = { sha, status: "failed", suite: config.suite, startedAt, finishedAt: new Date().toISOString(), scenarios: [], error };
+    await publishNightly(report, path.join(os.tmpdir(), `poddle-e2e-report-${config.runId}`), null, path.join(tools, "e2e-nightly-report.yml"));
+  }
+  process.exit(1);
+}
+mkdirSync(root, { recursive: true });
 const lastNightly = path.join(root, "last-nightly-sha");
 if (config.nightly && existsSync(lastNightly) && readFileSync(lastNightly, "utf8").trim() === sha) {
   console.log(`[e2e nightly] origin/main is still ${sha}; skipping`);
@@ -44,7 +58,6 @@ if (config.nightly && !process.env.E2E_NIGHTLY_REFRESHED) {
 const checkout = path.join(root, "worktree");
 const output = path.join(root, "results", sha, config.runId);
 mkdirSync(output, { recursive: true });
-const startedAt = new Date().toISOString();
 const env = {
   ...process.env, E2E_SIM_RUNTIME: config.simRuntime ?? "27.0",
   E2E_SIM_DEVICE_TYPE: config.simType ?? "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
@@ -130,14 +143,14 @@ writeFileSync(path.join(output, "latest.json"), JSON.stringify(report, null, 2) 
 console.log(`[e2e remote] ${report.status}: ${scenarios.filter((s) => s.status === "passed").length} passed, ${scenarios.filter((s) => s.status === "failed").length} failed; ${output}`);
 
 if (config.nightly) {
-  await publishNightly();
+  const workflow = ".github/workflows/e2e-nightly-report.yml";
+  await publishNightly(report, path.join(root, "report-worktree"), runtime, existsSync(path.join(checkout, workflow)) ? path.join(checkout, workflow) : path.join(tools, "e2e-nightly-report.yml"));
   // Mark handled only after the results push succeeds; failed pushes retry next launch.
   writeFileSync(lastNightly, sha + "\n");
 }
 process.exit(exitCode === 0 ? 0 : 1);
 
-async function publishNightly() {
-  const publish = path.join(root, "report-worktree");
+async function publishNightly(report, publish, runtime, workflowSource) {
   rmSync(publish, { recursive: true, force: true });
   mkdirSync(publish, { recursive: true });
   const reportGit = (...args) => command("git", ["-C", publish, ...args]);
@@ -149,14 +162,13 @@ async function publishNightly() {
     reportGit("checkout", "-B", "e2e-nightly", "FETCH_HEAD");
     reportGit("rm", "-r", "--ignore-unmatch", ".");
   } else reportGit("checkout", "--orphan", "e2e-nightly");
-  const images = copyNightlyScreenshots(runtime, publish);
+  const images = runtime ? copyNightlyScreenshots(runtime, publish) : {};
   mkdirSync(path.join(publish, "results"), { recursive: true });
   writeFileSync(path.join(publish, "results/latest.json"), JSON.stringify({ ...report, ...images }, null, 2) + "\n");
   // push workflows are loaded from the pushed branch, so the orphan branch must
   // include its reporter too. Use the installed fallback until this lands on main.
-  const workflow = ".github/workflows/e2e-nightly-report.yml";
   mkdirSync(path.join(publish, ".github/workflows"), { recursive: true });
-  copyFileSync(existsSync(path.join(checkout, workflow)) ? path.join(checkout, workflow) : path.join(root, "tools", "e2e-nightly-report.yml"), path.join(publish, workflow));
+  copyFileSync(workflowSource, path.join(publish, ".github/workflows/e2e-nightly-report.yml"));
   reportGit("add", ".");
   reportGit("-c", "user.name=Poddle E2E", "-c", "user.email=e2e@poddle.test", "commit", "-m", `E2E ${report.status}: ${sha}`);
   reportGit("push", "origin", "HEAD:refs/heads/e2e-nightly");

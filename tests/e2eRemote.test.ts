@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, chmodSync, symlinkSync, readlinkSync } from "node:fs";
 import path from "node:path";
-import { copyNightlyScreenshots, copyPackages, packagePins, scenarioResults, quote, relocatePackages, verifyPackages, PLAYWRIGHT_CACHE_DIR, webE2eEnv } from "../scripts/e2e-remote-lib.mjs";
+import { copyNightlyScreenshots, copyPackages, missingDrive, packagePins, scenarioResults, quote, relocatePackages, verifyPackages, PLAYWRIGHT_CACHE_DIR, webE2eEnv } from "../scripts/e2e-remote-lib.mjs";
 
 const scratch = path.resolve("e2e/.runtime/remote-tests");
 const folders: string[] = [];
@@ -117,5 +117,20 @@ describe("the controller's Swift package cache", () => {
   });
   it("doesn't default to the system temp folder", () => {
     expect(readFileSync("scripts/e2e-remote.mjs", "utf8")).not.toMatch(/E2E_SOURCE_PACKAGES \?\? "\/tmp/);
+  });
+});
+
+// 8 Dec 2026: TinkerSSD didn't come back after a power cut and the nightly died without a word.
+describe("the nightly's work drive", () => {
+  it("is missing when it isn't mounted, or is only an empty folder on the boot disk", () => {
+    const volumes = path.join(temp(), "Volumes");
+    mkdirSync(path.join(volumes, "Stale"), { recursive: true });
+    expect(missingDrive(path.join(volumes, "TinkerSSD/poddle-e2e"), volumes)).toBe(path.join(volumes, "TinkerSSD"));
+    expect(missingDrive(path.join(volumes, "Stale/poddle-e2e"), volumes)).toBe(path.join(volumes, "Stale"));
+  });
+  it("is fine on the boot disk, or on a drive that's mounted", () => {
+    expect(missingDrive("/Users/someone/poddle-e2e")).toBeNull();
+    // macOS links the boot disk in /Volumes; it's a different device from /Volumes' own.
+    if (process.platform === "darwin") expect(missingDrive("/Volumes/Macintosh HD/tmp")).toBeNull();
   });
 });
