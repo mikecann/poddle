@@ -37,19 +37,13 @@ public struct PositionSync: Sendable, Hashable {
         return isPlaying || abs(enginePosition - synced.engine) > 0.5
     }
 
-    /// A newer place to take from `state`, or nil to stay put. Call it only while paused, with
-    /// `device` this device's id. May update the stamp even when it returns nil (our own save,
-    /// stamped lower by the server).
-    public mutating func newerPlace(in state: EpisodeState, device: String) -> (position: Double, stamp: Millis)? {
-        guard !state.played, abs(state.position - store) > 1 else {
-            // Our own save, stamped lower by the server (this device's clock runs ahead): go by its stamp.
-            if !state.played, state.positionUpdatedAt < stamp { stamp = state.positionUpdatedAt }
-            return nil
-        }
-        // Another device's place the server holds over ours counts as newer even with a lower stamp:
-        // our clock may run ahead, and the server only keeps a place it judged newer than ours.
-        let elsewhere = state.positionDevice.map { $0 != device } ?? false
-        guard state.positionUpdatedAt > stamp || elsewhere else { return nil }
+    /// A newer place to take from `state`, or nil to stay put. Call it only while paused.
+    /// May update the stamp even when it returns nil (our own save, stamped lower by the server).
+    public mutating func newerPlace(in state: EpisodeState) -> (position: Double, stamp: Millis)? {
+        guard !state.played else { return nil }
+        // Our own save, stamped lower by the server (this device's clock runs ahead): go by its stamp.
+        if abs(state.position - store) <= 1, state.positionUpdatedAt < stamp { stamp = state.positionUpdatedAt }
+        guard state.positionUpdatedAt > stamp, abs(state.position - store) > 1 else { return nil }
         return (state.position, state.positionUpdatedAt)
     }
 }

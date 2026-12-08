@@ -386,7 +386,7 @@ final class EnginePlayer: PoddlePlayer {
     /// on from it rather than putting this device's old copy back.
     private func adoptNewerPosition(_ id: String) {
         guard id == currentEpisodeId, var synced, let state = store.item(id)?.state else { return }
-        let newer = synced.newerPlace(in: state, device: store.deviceId)
+        let newer = synced.newerPlace(in: state)
         self.synced = synced
         guard let newer else { return }
         guard let loaded = engine.item else {

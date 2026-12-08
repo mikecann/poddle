@@ -335,7 +335,7 @@ final class SimDevice: @unchecked Sendable {
     // EnginePlayer.adoptNewerPosition, paused with the episode loaded.
     func tick() async {
         guard let ep = loaded, var s = synced else { return }
-        let newer = s.newerPlace(in: await state(ep), device: name)
+        let newer = s.newerPlace(in: await state(ep))
         synced = s
         guard let newer else { return }
         engine = newer.position
