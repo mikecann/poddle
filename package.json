@@ -57,6 +57,7 @@
     "@vitejs/plugin-react": "^6.1.2",
     "convex-test": "^0.0.63",
     "eslint": "^10.15.0",
+    "fast-check": "^4.11.0",
     "jsdom": "^29.1.1",
     "mikecann-lint": "^0.7.0",
     "playwright-bdd": "^9.2.1",

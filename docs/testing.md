@@ -11,6 +11,7 @@ How Poddle is tested, and how the end-to-end suites' isolated world works. `AGEN
 | App logic | `Packages/PoddleKit/Tests`, `Packages/PoddlePlayback/Tests` (Swift Testing) | `swift test` in each package |
 | App journeys | `features/app/*.feature` + `PoddleUITests/` (XCUITest) | `npm run test:e2e:ios` |
 | Website journeys | `features/web/*.feature` + `e2e/web/` (playwright-bdd) | `npm run test:e2e:web` |
+| Devices syncing at once | `tests/syncSim.test.ts` (fast-check + `convex-test`): several devices with wrong clocks and late, repeated sends, checked against "the newest change wins". A failure prints the run as a story and a seed (`SYNC_SIM_SEED=…`); `SYNC_SIM_RUNS` runs more | `npm test` |
 | BDD pairing and drift | `scripts/verify-bdd-pairing.mjs`, `scripts/bdd-drift.mjs` | `npm run check` |
 
 ## Features and steps
