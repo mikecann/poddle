@@ -154,10 +154,11 @@ export function enclosureKey(url: string | undefined): string | undefined {
 }
 
 export function normalizeFeedUrl(raw: string): string {
-  let s = raw.trim();
-  if (/^feed:\/\//i.test(s)) s = "https://" + s.slice(7);
-  else if (/^(itpc|pcast|podcast):\/\//i.test(s)) s = "https://" + s.replace(/^[a-z]+:\/\//i, "");
-  else if (!/^https?:\/\//i.test(s)) s = "https://" + s;
+  // A podcast app's scheme wraps a web address, with or without its own: `feed://host/rss`,
+  // `feed:https://host/rss`, `pcast:host/rss`. Without the slashes it's only a scheme when what
+  // follows isn't a password (`feed:secret@host/rss`) or a port (`feed:8080/rss`).
+  let s = raw.trim().replace(/^(?:feed|itpc|pcast|podcast|webcal):(?:\/\/|(?![^/?#]*@|\d+(?:[/?#]|$)))/i, "");
+  if (!/^https?:\/\//i.test(s)) s = "https://" + s;
   try {
     const u = new URL(s);
     u.hostname = u.hostname.toLowerCase();
@@ -182,21 +183,22 @@ export function looksPrivate(feedUrl: string): boolean {
   }
 }
 
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  nbsp: " ",
-  rsquo: "’",
-  lsquo: "‘",
-  rdquo: "”",
-  ldquo: "“",
-  hellip: "…",
-  mdash: "—",
-  ndash: "–",
-};
+/** A Map, not an object: `&constructor;` must find nothing, where an object would find `Object`. */
+const NAMED_ENTITIES = new Map([
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+  ["nbsp", " "],
+  ["rsquo", "’"],
+  ["lsquo", "‘"],
+  ["rdquo", "”"],
+  ["ldquo", "“"],
+  ["hellip", "…"],
+  ["mdash", "—"],
+  ["ndash", "–"],
+]);
 
 export function decodeEntities(s: string): string {
   return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, body: string) => {
@@ -204,7 +206,7 @@ export function decodeEntities(s: string): string {
       const code = body.charAt(1).toLowerCase() === "x" ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
       return code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : m;
     }
-    return NAMED_ENTITIES[body.toLowerCase()] ?? m;
+    return NAMED_ENTITIES.get(body.toLowerCase()) ?? m;
   });
 }
 

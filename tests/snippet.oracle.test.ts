@@ -9,6 +9,7 @@
  * snippet('<p>Hello &amp; <b>world</b></p>')        // → 'Hello & world'
  * snippet('<script>bad()</script><p>Hi</p>')        // → 'Hi'
  * snippet('<p>Note &#1114112; &#55296; end</p>')    // → 'Note &#1114112; &#55296; end' (no throw, no lone surrogates)
+ * snippet('<p>&foo; &constructor;</p>')             // → '&foo; &constructor;' (an unknown name stays as written)
  * snippet('<p>' + 'a'.repeat(278) + '🎙️ more</p>')  // → 'a'.repeat(278) + '…' (≤ 280 UTF-16 units, emoji intact)
  * truncate('ab🎙', 3)                               // → 'ab' (never splits a surrogate pair)
  * truncate('hello', -1)                             // → '' when max ≤ 0
@@ -47,6 +48,10 @@
  * characters, while unknown named entities and out-of-range or surrogate
  * numeric entities stay literal text (Decision by Mike Cann (GitHub mikecann),
  * 2026-12-07: leave invalid and surrogate numeric entities as literal text).
+ * A name is unknown whenever it is not one of the 13, including the names
+ * every JavaScript object inherits: a table kept as a plain object answers
+ * `&constructor;` with `Object` itself, and the summary reads
+ * `function Object() { [native code] }`.
  * For every surrogate-free string `s` and integer `max`, `truncate(s, max)`
  * returns the longest whole-code-point prefix of `s` whose UTF-16 length is at
  * most `max` (or `""` when `max <= 0`), short-circuiting immediately at
@@ -58,7 +63,8 @@
  * to an HTML string and calls `snippet` (and calls `truncate` directly for the
  * prefix law). Constructed histories force every boundary: out-of-range,
  * max-scalar (`0x10FFFF`), and surrogate numeric entities, all 13 named
- * entities, script/style blocks, break tags, the default 280 budget, exact-fit
+ * entities, unknown names (`&foo;` and the inherited `&constructor;`,
+ * `&toString;`), script/style blocks, break tags, the default 280 budget, exact-fit
  * lengths, astral surrogate boundaries (`U+10000` with high surrogate `0xD800`
  * and `U+10FFFF` with high surrogate `0xDBFF`), trailing whitespace before
  * truncation, and non-positive `max`.
@@ -74,21 +80,25 @@ import { snippet, truncate } from "../convex/lib/parse";
 
 const DEFAULT_MAX = 280;
 
-const KNOWN_NAMED_ENTITIES: Readonly<Record<string, string>> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  nbsp: " ",
-  rsquo: "’",
-  lsquo: "‘",
-  rdquo: "”",
-  ldquo: "“",
-  hellip: "…",
-  mdash: "—",
-  ndash: "–",
-};
+/**
+ * The 13 supported names. A Map, so a name is known only when it is listed:
+ * a plain object would also answer for every name it inherits (`constructor`).
+ */
+const KNOWN_NAMED_ENTITIES: ReadonlyMap<string, string> = new Map([
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+  ["nbsp", " "],
+  ["rsquo", "’"],
+  ["lsquo", "‘"],
+  ["rdquo", "”"],
+  ["ldquo", "“"],
+  ["hellip", "…"],
+  ["mdash", "—"],
+  ["ndash", "–"],
+]);
 
 const ALL_NAMED_KEYS = [
   "amp",
@@ -104,6 +114,22 @@ const ALL_NAMED_KEYS = [
   "hellip",
   "mdash",
   "ndash",
+] as const;
+
+/**
+ * Unknown names that every plain JavaScript object inherits from
+ * `Object.prototype`: the entity-shaped ones (letters only). `constructor` is
+ * the one a lowercasing lookup reaches; the mixed-case ones are reached by a
+ * lookup that keeps the name as written.
+ */
+const INHERITED_NAMES = [
+  "constructor",
+  "hasOwnProperty",
+  "isPrototypeOf",
+  "propertyIsEnumerable",
+  "toLocaleString",
+  "toString",
+  "valueOf",
 ] as const;
 
 /** Valid astral characters including exact high-surrogate endpoints 0xD800 (U+10000) and 0xDBFF (U+10FFFF). */
@@ -228,7 +254,7 @@ const partArb: fc.Arbitrary<DocPart> = fc.oneof(
     weight: 3,
     arbitrary: fc.record({
       kind: fc.constant("named" as const),
-      name: fc.constantFrom(...ALL_NAMED_KEYS, "foo", "unknown"),
+      name: fc.constantFrom(...ALL_NAMED_KEYS, "foo", "unknown", ...INHERITED_NAMES),
       upper: fc.boolean(),
     }),
   },
@@ -398,7 +424,7 @@ function expectedSummary(plan: SnippetPlan): string | undefined {
         chunks.push(part.value);
         break;
       case "named": {
-        const mapped = KNOWN_NAMED_ENTITIES[part.name.toLowerCase()];
+        const mapped = KNOWN_NAMED_ENTITIES.get(part.name.toLowerCase());
         chunks.push(mapped ?? `&${part.upper ? part.name.toUpperCase() : part.name};`);
         break;
       }
@@ -909,6 +935,7 @@ oracleProperty({
     states: [
       "all-named-entities",
       "unknown-named-entity",
+      "inherited-name-entity",
       "script-block",
       "style-block",
       "break-tags",
@@ -951,6 +978,25 @@ oracleProperty({
             { kind: "text", value: "Keep " },
             { kind: "named", name: "foo", upper: false },
             { kind: "text", value: " here" },
+          ],
+        }),
+      },
+      {
+        // Unknown like `&foo;`, but a plain-object table has an answer for each.
+        name: "inherited-object-names-literal",
+        enters: ["unknown-named-entity", "inherited-name-entity"],
+        build: (base): SnippetHistory => ({
+          ...base,
+          isUndefined: false,
+          maxMode: "explicit",
+          max: 200,
+          parts: [
+            { kind: "named", name: "constructor", upper: true },
+            { kind: "ws", value: " " },
+            ...INHERITED_NAMES.flatMap((name): DocPart[] => [
+              { kind: "named", name, upper: false },
+              { kind: "ws", value: " " },
+            ]),
           ],
         }),
       },
@@ -1088,8 +1134,9 @@ oracleProperty({
     for (const p of plan.parts) {
       if (p.kind === "named") {
         const lower = p.name.toLowerCase();
-        if (lower in KNOWN_NAMED_ENTITIES) seenNamed.add(lower);
+        if (KNOWN_NAMED_ENTITIES.has(lower)) seenNamed.add(lower);
         else r.push("unknown-named-entity");
+        if ((INHERITED_NAMES as ReadonlyArray<string>).includes(p.name)) r.push("inherited-name-entity");
       } else if (p.kind === "hiddenBlock") {
         r.push(p.tag === "script" ? "script-block" : "style-block");
       } else if (p.kind === "breakTag") {
@@ -1134,6 +1181,18 @@ oracleProperty({
       law: "html-and-entities",
       history: { constructed: "script-and-style-stripped" },
       corrupt: () => [{ checkpoint: "result", value: { ok: true, value: "Intro alert(1) Mid End" } }],
+    },
+    {
+      name: "rejects an inherited object member decoded in place of an unknown name",
+      law: "html-and-entities",
+      history: { constructed: "inherited-object-names-literal" },
+      // What a plain-object table returns: `Object` itself, printed, for either case of the name.
+      corrupt: (_trace, plan) => [
+        {
+          checkpoint: "result",
+          value: { ok: true, value: expectedSummary(plan)?.replace(/&constructor;/gi, "function Object() { [native code] }") },
+        },
+      ],
     },
     {
       name: "rejects leaving trailing space before ellipsis",
