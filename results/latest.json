@@ -1,9 +1,9 @@
 {
-  "sha": "a77fd11b42745437dc0aa89a1aae4401a4caeb9b",
-  "status": "passed",
+  "sha": "f0bc05fbf0f3676fa9fff6f13fc5c37a486095b4",
+  "status": "failed",
   "suite": "both",
-  "startedAt": "2026-12-09T20:27:46.420Z",
-  "finishedAt": "2026-12-09T20:53:05.950Z",
+  "startedAt": "2026-12-10T20:53:15.105Z",
+  "finishedAt": "2026-12-10T22:06:41.935Z",
   "scenarios": [
     {
       "suite": "web",
@@ -18,7 +18,7 @@
     {
       "suite": "web",
       "name": "Sign in, see your Up Next and shows, then sign out",
-      "status": "passed"
+      "status": "failed"
     },
     {
       "suite": "web",
@@ -28,7 +28,7 @@
     {
       "suite": "web",
       "name": "Delete your account",
-      "status": "passed"
+      "status": "failed"
     },
     {
       "suite": "web",
@@ -59,255 +59,259 @@
       "suite": "ios",
       "name": "discover: find an episode by name and download just that one",
       "status": "passed",
-      "seconds": 38.056
+      "seconds": 82.463
     },
     {
       "suite": "ios",
       "name": "discover: look at a show s episodes before following it",
       "status": "passed",
-      "seconds": 21.433
+      "seconds": 55.738
     },
     {
       "suite": "ios",
       "name": "discover: get episodes picked for you with your own exa key",
       "status": "passed",
-      "seconds": 47.5
+      "seconds": 109.3
     },
     {
       "suite": "ios",
       "name": "downloads: download an episode",
       "status": "passed",
-      "seconds": 21.207
+      "seconds": 161.392
     },
     {
       "suite": "ios",
       "name": "downloads: delete a download then undo keeps it",
       "status": "passed",
-      "seconds": 31.025
+      "seconds": 78.132
     },
     {
       "suite": "ios",
       "name": "downloads: once the undo toast has gone the download is gone",
       "status": "passed",
-      "seconds": 70.923
+      "seconds": 155.896
     },
     {
       "suite": "ios",
       "name": "import: importing an overcast export brings in the library history and up next",
       "status": "passed",
-      "seconds": 30.665
+      "seconds": 71.049
     },
     {
       "suite": "ios",
       "name": "new episodes: a new episode from a normal show goes to the bottom of up next",
       "status": "passed",
-      "seconds": 13.434
+      "seconds": 36.235
     },
     {
       "suite": "ios",
       "name": "new episodes: a show set to up next top puts it at the top",
       "status": "passed",
-      "seconds": 34.514
+      "seconds": 99.415
     },
     {
       "suite": "ios",
       "name": "new episodes: a show set to don t add leaves up next alone",
       "status": "passed",
-      "seconds": 47.31
+      "seconds": 119.006
     },
     {
       "suite": "ios",
       "name": "new episodes: a show set to keep the latest 1 takes its older episode out of up next",
       "status": "passed",
-      "seconds": 13.872
+      "seconds": 176.305
     },
     {
       "suite": "ios",
       "name": "new episodes: setting a show to keep the latest 1 trims up next straight away",
       "status": "passed",
-      "seconds": 38.081
+      "seconds": 102.791
     },
     {
       "suite": "ios",
       "name": "now playing: swipe right for the show notes where a timestamp seeks",
       "status": "passed",
-      "seconds": 25.143
+      "seconds": 51.574
     },
     {
       "suite": "ios",
       "name": "now playing: swipe left for the playback settings",
       "status": "passed",
-      "seconds": 17.158
+      "seconds": 42.02
     },
     {
       "suite": "ios",
       "name": "now playing: dragging the artwork never archives or skips",
       "status": "passed",
-      "seconds": 34.751
+      "seconds": 72.44
     },
     {
       "suite": "ios",
       "name": "playback: play from up next pause resume and skip",
       "status": "passed",
-      "seconds": 45.732
+      "seconds": 112.18
     },
     {
       "suite": "ios",
       "name": "playback: when an episode ends it s marked played and the next one starts",
       "status": "passed",
-      "seconds": 17.885
+      "seconds": 42.246
     },
     {
       "suite": "ios",
       "name": "playback: switching episode doesn t put an old place over another device s newer one",
       "status": "passed",
-      "seconds": 18.252
+      "seconds": 45.679
     },
     {
       "suite": "ios",
       "name": "playback: a paused episode moves to where another device got to",
       "status": "passed",
-      "seconds": 16.021
+      "seconds": 33.358
     },
     {
       "suite": "ios",
       "name": "share links: a link with a start time offers to play from there",
       "status": "passed",
-      "seconds": 22.602
+      "seconds": 57.239
     },
     {
       "suite": "ios",
       "name": "share links: a dead link says it couldn t be opened",
       "status": "passed",
-      "seconds": 39.057
+      "seconds": 49.821
     },
     {
       "suite": "ios",
       "name": "sign in: test sign in lands on up next",
       "status": "passed",
-      "seconds": 16.251
+      "seconds": 38.165
     },
     {
       "suite": "ios",
       "name": "sign in: sign in with apple uses the iphone s own apple sheet",
       "status": "passed",
-      "seconds": 11.461
+      "seconds": 31.963
     },
     {
       "suite": "ios",
       "name": "sign in: someone who isn t invited sees the invite only message",
       "status": "passed",
-      "seconds": 7.822
+      "seconds": 20.546
     },
     {
       "suite": "ios",
       "name": "sign in: signing out returns to sign in and hides the library",
       "status": "passed",
-      "seconds": 16.378
+      "seconds": 38.582
     },
     {
       "suite": "ios",
       "name": "sign in: deleting the account signs out and removes it",
       "status": "passed",
-      "seconds": 30.219
+      "seconds": 63.551
     },
     {
       "suite": "ios",
       "name": "speed settings: with customize off changing the speed changes the default for every show",
       "status": "passed",
-      "seconds": 29.932
+      "seconds": 75.804
     },
     {
       "suite": "ios",
       "name": "speed settings: turning customize on gives the show its own speed and off returns it to the default",
       "status": "passed",
-      "seconds": 53.066
+      "seconds": 126.724
     },
     {
       "suite": "ios",
       "name": "stats: listening shows up in stats",
       "status": "passed",
-      "seconds": 25.38
+      "seconds": 53.807
     },
     {
       "suite": "ios",
       "name": "subscribe: search discover and follow a show",
       "status": "passed",
-      "seconds": 36.388
+      "seconds": 145.686
     },
     {
       "suite": "ios",
       "name": "subscribe: add a show by pasting its feed url",
-      "status": "passed",
-      "seconds": 24.922
+      "status": "failed",
+      "seconds": 80.318
     },
     {
       "suite": "ios",
       "name": "subscribe: a link that can t be reached says why",
       "status": "passed",
-      "seconds": 18.973
+      "seconds": 57.853
     },
     {
       "suite": "ios",
       "name": "subscribe: unsubscribe then undo",
       "status": "passed",
-      "seconds": 28.564
+      "seconds": 133.139
     },
     {
       "suite": "ios",
       "name": "subscribe: back from a show s page returns to the library",
       "status": "passed",
-      "seconds": 28.228
+      "seconds": 94.912
     },
     {
       "suite": "ios",
       "name": "subscribe: the end of a long library scrolls clear of the mini player layout grid",
       "status": "passed",
-      "seconds": 34.882
+      "seconds": 73.749
     },
     {
       "suite": "ios",
       "name": "subscribe: the end of a long library scrolls clear of the mini player layout list",
       "status": "passed",
-      "seconds": 57.398
+      "seconds": 105.087
     },
     {
       "suite": "ios",
       "name": "up next: reorder by dragging",
       "status": "passed",
-      "seconds": 34.307
+      "seconds": 139.204
     },
     {
       "suite": "ios",
       "name": "up next: archive then undo puts it back in the same place",
       "status": "passed",
-      "seconds": 23.498
+      "seconds": 80.335
     },
     {
       "suite": "ios",
       "name": "up next: remove with a swipe then undo",
-      "status": "passed",
-      "seconds": 21.7
+      "status": "failed",
+      "seconds": 78.415
     },
     {
       "suite": "ios",
       "name": "up next: mark played with a long swipe then undo",
       "status": "passed",
-      "seconds": 22.222
+      "seconds": 90.919
     },
     {
       "suite": "ios",
       "name": "up next: the end of a long up next scrolls clear of the mini player",
       "status": "passed",
-      "seconds": 23.302
+      "seconds": 65.825
     },
     {
       "suite": "ios",
       "name": "up next: sort up next by priority shows and newest first",
       "status": "passed",
-      "seconds": 25.439
+      "seconds": 67.934
     }
   ],
-  "screenshots": [],
+  "screenshots": [
+    "screenshots/ios-failures/up-next--Remove-with-a-swipe--then-Undo.png",
+    "screenshots/playwright-results/features-web-me.feature-Yo-16e16-website-Delete-your-account/test-failed-1.png",
+    "screenshots/playwright-results/features-web-me.feature-Yo-cc0b5-ext-and-shows-then-sign-out/test-failed-1.png"
+  ],
   "omittedScreenshots": 0
 }
