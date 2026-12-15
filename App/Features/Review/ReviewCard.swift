@@ -86,9 +86,9 @@ struct ReviewCard: View {
 }
 
 /// Asks for the system rating popup when a happy moment is waiting and the app is in front and
-/// idle on Up Next or Stats: no sheet, Now Playing, pushed screen or Overcast import. Episodes
-/// often finish in the background, so finishing only sets the flag (ReviewPrompt) and this asks
-/// later. Also turns this year's stats into streak and time-saved milestones.
+/// idle on Up Next or Stats: no sheet, Now Playing, pushed screen, Overcast import or What's new
+/// tour this launch. Episodes often finish in the background, so finishing only sets the flag
+/// (ReviewPrompt) and this asks later. Also turns this year's stats into streak and time-saved milestones.
 struct ReviewPromptDirector: ViewModifier {
     @Environment(AppModel.self) private var app
     @Environment(PoddleStore.self) private var store
@@ -101,7 +101,8 @@ struct ReviewPromptDirector: ViewModifier {
         guard app.sheet == nil, app.nowPlayingSheet == nil, !app.showNowPlaying, !app.showYearInReview,
               app.mobilePromptEpisodeId == nil else { return false }
         if let phase = store.importProgress?.phase, phase == .reading || phase == .matching { return false }
-        return true
+        // What's new goes first; one popup a launch.
+        return !app.whatsNew.holdsRatingPopup
     }
 
     func body(content: Content) -> some View {

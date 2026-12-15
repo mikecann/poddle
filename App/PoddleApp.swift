@@ -57,6 +57,9 @@ struct PoddleApp: App {
         }
         let app = AppModel()
         app.isMock = mock
+        if let live = store.dataSource as? LiveStore { app.whatsNew.fetchChefShipped = Self.chefShipped(live) }
+        // Sample data and screenshot runs never get the tour by itself; Settings can still play it.
+        app.whatsNew.isAutomaticOff = mock || screen != nil
         let services = AppServices(store: store, app: app, fakePlayback: fakePlayback)
         let player = services.player
 
@@ -80,6 +83,12 @@ struct PoddleApp: App {
         AudioCheck.run(services)
         // `-PoddleReviewCard YES`: the Up Next review card shows whatever the rules say (screenshots).
         if UserDefaults.standard.bool(forKey: "PoddleReviewCard") { app.reviewPrompt.forceCard() }
+        // `-PoddleWhatsNew YES`: the newest What's new tour comes up on Up Next whatever's been seen
+        // and whatever the version, on page `-PoddleWhatsNewPage <n>` (from 1), with a made-up
+        // Chef page if `-PoddleFakeChefShipped YES`.
+        app.whatsNew.isForced = defaults.bool(forKey: "PoddleWhatsNew")
+        app.whatsNew.startPage = max(0, defaults.integer(forKey: "PoddleWhatsNewPage") - 1)
+        app.whatsNew.hasFakeChefRequest = defaults.bool(forKey: "PoddleFakeChefShipped")
         #endif
 
         _store = State(initialValue: store)
@@ -159,6 +168,16 @@ struct PoddleApp: App {
         }
     }
 
+    /// What shipped on Chef since a time (ms), for the What's new tour: the first answer of
+    /// `chef:whatsNew` on Poddle's connection, as whoever's signed in. Nil if it fails.
+    private static func chefShipped(_ live: LiveStore) -> @Sendable (Double) async -> [ChefShippedRequest]? {
+        { sinceMs in
+            let stream = await live.rawSubscribe("chef:whatsNew", ["since": .number(sinceMs)])
+            guard let data = try? await stream.first(where: { _ in true }) else { return nil }
+            return try? JSONDecoder().decode([ChefShippedRequest].self, from: data)
+        }
+    }
+
     /// Chef (Seth's feedback board) on Poddle's own connection, as whoever's signed in. Settings
     /// opens it ("Suggest a feature"); its floating button stays hidden. iOS only. Called again
     /// after an account change, so Chef asks again as the new person and sends what's waiting.
@@ -166,6 +185,9 @@ struct PoddleApp: App {
         #if canImport(ChefKit)
         guard let live = store.dataSource as? LiveStore else { return }
         ChefKit.isHidden = true
+        // Poddle's own What's new tour shows what shipped on Chef, so there's one popup, not two.
+        // Before `install`, which would otherwise check and pop its own sheet.
+        ChefKit.showsWhatsNew = false
         ChefKit.install(client: ChefConnection(live: live))
         ChefKit.retryPending()
         #endif

@@ -14,8 +14,9 @@ let package = Package(
         .target(
             name: "PoddleKit",
             dependencies: [.product(name: "ConvexMobile", package: "convex-swift")],
-            // The App Store privacy manifest for what this package uses (UserDefaults).
-            resources: [.copy("PrivacyInfo.xcprivacy")]
+            // The App Store privacy manifest for what this package uses (UserDefaults), and the What's
+            // new tour's release notes.
+            resources: [.copy("PrivacyInfo.xcprivacy"), .copy("WhatsNew/whats-new.json")]
         ),
         .testTarget(name: "PoddleKitTests", dependencies: ["PoddleKit"]),
     ],

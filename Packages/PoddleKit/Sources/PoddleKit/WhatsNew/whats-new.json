@@ -1,0 +1,14 @@
+{
+  "_note": "The app's What's new tour (WhatsNew.swift). One entry per app version, newest first. After an update the tour shows the newest entry at or below the running version, once, to people who haven't seen it, and Settings > Feedback > What's new plays it again. art is one of episodeAges, queueOrder, twoPhones or request (anything else draws as request). detailsUrl, when set, adds a Full release notes link; leave it null until there's a real page. docs/runbooks/appstore-release.md says when to add an entry.",
+  "releases": [
+    {
+      "version": "1.0.15",
+      "detailsUrl": null,
+      "pages": [
+        { "art": "episodeAges", "title": "See how old each episode is", "text": "Every episode in Up Next says when it came out, so the stale ones are easy to spot." },
+        { "art": "queueOrder", "title": "Sort Up Next your way", "text": "Tap ⇅ to play newest or oldest first, or keep your own order. Priority shows always go to the top." },
+        { "art": "twoPhones", "title": "Up Next stays in step", "text": "Remove or archive an episode on one device and it stays gone on the others." }
+      ]
+    }
+  ]
+}

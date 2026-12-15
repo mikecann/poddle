@@ -28,6 +28,7 @@ struct RootView: View {
         .modifier(MobileDownloadPrompt())
         .modifier(CompanionDirector())
         .modifier(ReviewPromptDirector())
+        .modifier(WhatsNewDirector())
         // Up Next (or its live order) changed: keep a paused unpinned mini-player head in sync
         // with the live head, download what's coming, and clean up what's done.
         .onChange(of: store.queue.map(\.id)) { _, queue in
@@ -232,6 +233,7 @@ struct SheetHost: View {
         case let .episode(id):
             NavigationStack { EpisodeDetailView(episodeId: id, inSheet: true).hidesSystemNavBar() }
                 .poddleSheet(detents: [.large])
+        case .whatsNew: WhatsNewSheetHost()
         }
     }
 }

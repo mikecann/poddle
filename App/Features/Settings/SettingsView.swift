@@ -210,6 +210,18 @@ struct SettingsView: View {
 
                 GroupLabel(text: "Feedback")
                 GroupCard {
+                    // The latest What's new tour, again.
+                    if let version = app.whatsNew.latestReleaseVersion {
+                        Button { app.replayWhatsNew() } label: {
+                            Cell(title: "What's new", subtitle: "What changed in \(version)",
+                                 icon: "sparkles", iconTint: Palette.tomato) {
+                                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.ink3)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("settings.whatsNew")
+                    }
                     #if canImport(ChefKit)
                     if !app.isMock {
                         // Chef: send a request (typed, or a screenshot and a voice note) and follow it.

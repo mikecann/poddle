@@ -53,6 +53,8 @@ enum SheetRoute: Identifiable, Hashable {
     case queue
     case queueOrder
     case episode(String)
+    /// The What's new tour (WhatsNewDirector, Settings' "What's new").
+    case whatsNew
 
     var id: String {
         switch self {
@@ -60,6 +62,7 @@ enum SheetRoute: Identifiable, Hashable {
         case .queue: "queue"
         case .queueOrder: "queueOrder"
         case let .episode(e): "episode-\(e)"
+        case .whatsNew: "whatsNew"
         }
     }
 }
@@ -82,7 +85,9 @@ final class AppModel {
     /// What Poddle, the companion, is up to.
     let companion = CompanionModel()
     /// When to ask for an App Store rating, and the Up Next card (ReviewPromptDirector, ReviewCard).
-    let reviewPrompt = ReviewPrompt()
+    let reviewPrompt: ReviewPrompt
+    /// The What's new tour after an update (WhatsNewDirector).
+    let whatsNew = WhatsNewPrompt()
     var showYearInReview = false
     /// Pre-filled search for screenshots.
     var discoverQuery = ""
@@ -99,6 +104,23 @@ final class AppModel {
     /// Whose cache, outbox and downloads to wipe from this device once the store has switched
     /// away from them (they just deleted their account; `PoddleApp.accountChanged`).
     var wipeAfterSignOut: String?
+
+    init() {
+        // Before ReviewPrompt records this launch: has Poddle run here before? If not, this is a
+        // fresh install and its What's new counts as seen. ChefKit's What's new key covers
+        // devices from before 1.0.12.
+        let defaults = UserDefaults.standard
+        let isFreshInstall = !ReviewPrompt.hasLaunchedBefore(defaults: defaults)
+            && defaults.object(forKey: WhatsNewRules.chefKitSeenKey) == nil
+        whatsNew.noteLaunch(isFreshInstall: isFreshInstall)
+        reviewPrompt = ReviewPrompt(defaults: defaults)
+    }
+
+    /// Settings' "What's new": the latest release's pages, now.
+    func replayWhatsNew() {
+        whatsNew.replayLatest()
+        if whatsNew.tourOnScreen != nil { sheet = .whatsNew }
+    }
 
     /// Opens Now Playing from anywhere. From a sheet (the episode page opened by a share link)
     /// the sheet goes first: a full-screen cover can't come up while it's showing, so playing from

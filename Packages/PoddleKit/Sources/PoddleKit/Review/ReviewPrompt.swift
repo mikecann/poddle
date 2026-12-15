@@ -80,6 +80,12 @@ public final class ReviewPrompt {
         static func saved(_ year: Int) -> String { "reviewPrompt.savedMilestone.\(year)" }
     }
 
+    /// Poddle has run on this device before (this was added in 1.0.12). Read it before the first
+    /// `ReviewPrompt` of a launch, which records the first launch.
+    public static func hasLaunchedBefore(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: Key.firstLaunch) != nil
+    }
+
     public init(defaults: UserDefaults = .standard, calendar: Calendar = .current, now: @escaping () -> Date = Date.init) {
         self.defaults = defaults
         self.calendar = calendar
