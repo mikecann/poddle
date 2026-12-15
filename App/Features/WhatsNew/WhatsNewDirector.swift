@@ -2,9 +2,9 @@ import SwiftUI
 import PoddleKit
 
 /// Brings the What's new tour up (WhatsNewPrompt has what's in it and the rules). Once per launch,
-/// with Poddle in front, it works out what's new; then it waits until Up Next is idle: no sheet,
-/// Now Playing, pushed screen, Year in Review, mobile-data question, Overcast import or Chef's
-/// sheet, and no rating popup asked for this launch. Launched in the background to play from the
+/// with Poddle in front, it works out what's new; then it waits until Up Next is idle: not being
+/// reordered in Edit, and no sheet, Now Playing, pushed screen, Year in Review, mobile-data
+/// question, Overcast import, Chef's sheet or rating popup asked for this launch. Launched in the background to play from the
 /// lock screen, nothing happens until Poddle's opened. It never touches playback.
 struct WhatsNewDirector: ViewModifier {
     @Environment(AppModel.self) private var app
@@ -12,7 +12,8 @@ struct WhatsNewDirector: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
 
     private var idleOnUpNext: Bool {
-        guard scenePhase == .active, app.tab == .upNext, (app.paths[.upNext] ?? []).isEmpty else { return false }
+        guard scenePhase == .active, app.tab == .upNext, (app.paths[.upNext] ?? []).isEmpty,
+              !app.upNextEditing else { return false }
         guard app.sheet == nil, app.nowPlayingSheet == nil, !app.showNowPlaying, !app.showYearInReview,
               app.mobilePromptEpisodeId == nil, !app.reviewPrompt.requestedThisSession else { return false }
         if let phase = store.importProgress?.phase, phase == .reading || phase == .matching { return false }

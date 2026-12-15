@@ -91,20 +91,20 @@ struct WhatsNewTests {
 
     @Test func chefPagesGoAfterTheRelease() throws {
         let chef = WhatsNewRules.listChefPages([request("a", at: 200)], after: 0)
-        let tour = try #require(WhatsNewRules.findTour(release: release("1.0.4", "x", "y"), chefPages: chef, chefFetchedAtMs: 500))
+        let tour = try #require(WhatsNewRules.findTour(release: release("1.0.4", "x", "y"), chefPages: chef, chefSeenUpToMs: 500))
         #expect(tour.pages.map(\.text) == ["x", "y", "Something"])
-        #expect(tour.chefFetchedAtMs == 500)
+        #expect(tour.chefSeenUpToMs == 500)
     }
 
     @Test func chefOnlyStillMakesATour() throws {
         let chef = WhatsNewRules.listChefPages([request("a", at: 200)], after: 0)
-        let tour = try #require(WhatsNewRules.findTour(release: nil, chefPages: chef, chefFetchedAtMs: 500))
+        let tour = try #require(WhatsNewRules.findTour(release: nil, chefPages: chef, chefSeenUpToMs: 500))
         #expect(tour.pages.count == 1)
     }
 
     @Test func nothingNewIsNoTour() {
-        #expect(WhatsNewRules.findTour(release: nil, chefPages: [], chefFetchedAtMs: 500) == nil)
-        #expect(WhatsNewRules.findTour(release: WhatsNewRelease(version: "1.0.4", pages: []), chefPages: [], chefFetchedAtMs: nil) == nil)
+        #expect(WhatsNewRules.findTour(release: nil, chefPages: [], chefSeenUpToMs: 500) == nil)
+        #expect(WhatsNewRules.findTour(release: WhatsNewRelease(version: "1.0.4", pages: []), chefPages: [], chefSeenUpToMs: nil) == nil)
     }
 
     // MARK: Seen
@@ -127,10 +127,10 @@ struct WhatsNewTests {
     }
 
     @Test func dismissingNeverGoesBackwards() {
-        let tour = WhatsNewTour(pages: [WhatsNewPage(art: .request, title: "t", text: "x")], chefFetchedAtMs: 50)
+        let tour = WhatsNewTour(pages: [WhatsNewPage(art: .request, title: "t", text: "x")], chefSeenUpToMs: 50)
         let seen = WhatsNewRules.getSeenAfterDismissing(tour, seen: WhatsNewSeen(version: "1.0.9", chefShippedAtMs: 80), appVersion: "1.0.6")
         #expect(seen == WhatsNewSeen(version: "1.0.9", chefShippedAtMs: 80))
-        let noChef = WhatsNewTour(pages: [WhatsNewPage(art: .request, title: "t", text: "x")], chefFetchedAtMs: nil)
+        let noChef = WhatsNewTour(pages: [WhatsNewPage(art: .request, title: "t", text: "x")], chefSeenUpToMs: nil)
         #expect(WhatsNewRules.getSeenAfterDismissing(noChef, seen: WhatsNewSeen(version: nil, chefShippedAtMs: 5), appVersion: "1.0.6")
             == WhatsNewSeen(version: "1.0.6", chefShippedAtMs: 5))
     }
@@ -192,6 +192,9 @@ struct WhatsNewTests {
     }
 
     @Test func chefFailingStillShowsTheReleaseAndAsksAgainLater() async throws {
+        // Seen up to long ago, so a failed fetch that wrongly moved it on to now would hide the
+        // request that shipped in between.
+        defaults.set(100.0, forKey: WhatsNewRules.chefKitSeenKey)
         let first = launch(chef: nil)
         first.noteLaunch(isFreshInstall: false)
         await first.check()
@@ -199,14 +202,51 @@ struct WhatsNewTests {
         #expect(first.tourOnScreen?.pages.map(\.text) == ["c"])
         first.dismiss()
 
-        let second = launch(chef: [request("a", at: nowMs + 1)])
+        let second = launch(chef: [request("a", at: 200)])
         second.noteLaunch(isFreshInstall: false)
         await second.check()
         second.noteIdle()
         #expect(second.tourOnScreen?.pages.map(\.text) == ["Something"])
     }
 
-    @Test func chefThatNeverAnswersStillShowsTheReleaseInTime() async throws {
+    @Test func aFreshInstallsFirstLaunchNeverShowsEvenARequestThatShipsAfterIt() async {
+        // Opened at launch, signed in ten minutes later, after a request shipped.
+        let prompt = launch(chef: [request("later", at: nowMs + 600_000)])
+        prompt.noteLaunch(isFreshInstall: true)
+        await prompt.check()
+        #expect(prompt.phase == .finished)
+    }
+
+    @Test func closingMarksChefSeenUpToTheNewestRequestShown() async throws {
+        // The server's clock (or a request shipping mid-fetch) is ahead of this device's.
+        defaults.set(100.0, forKey: WhatsNewRules.chefKitSeenKey)
+        let ahead = request("ahead", at: nowMs + 60_000, "Ahead")
+        let first = launch(chef: [ahead])
+        first.noteLaunch(isFreshInstall: false)
+        await first.check()
+        first.noteIdle()
+        #expect(first.tourOnScreen?.pages.map(\.text) == ["c", "Ahead"])
+        first.dismiss()
+        #expect(first.seen?.chefShippedAtMs == nowMs + 60_000)
+
+        let second = launch(chef: [ahead])
+        second.noteLaunch(isFreshInstall: false)
+        await second.check()
+        #expect(second.phase == .finished)
+    }
+
+    @Test func nothingNewFromChefLeavesItsSeenTimeAlone() async throws {
+        // Seen time comes from the server's own times, never this device's clock.
+        defaults.set(100.0, forKey: WhatsNewRules.chefKitSeenKey)
+        let first = launch(chef: [])
+        first.noteLaunch(isFreshInstall: false)
+        await first.check()
+        first.noteIdle()
+        first.dismiss()
+        #expect(first.seen?.chefShippedAtMs == 100)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func chefThatNeverAnswersStillShowsTheReleaseInTime() async throws {
         let gate = Gate()
         defer { gate.open() }
         let ms = nowMs
@@ -224,7 +264,7 @@ struct WhatsNewTests {
         let tour = try #require(prompt.tourOnScreen)
         #expect(tour.pages.map(\.text) == ["c"])
         // Chef didn't answer, so its seen time doesn't move and it's asked again next launch.
-        #expect(tour.chefFetchedAtMs == nil)
+        #expect(tour.chefSeenUpToMs == nil)
     }
 
     /// Something to wait on that only the test can let go of.
@@ -316,7 +356,7 @@ struct WhatsNewTests {
         prompt.noteIdle()
         let tour = try #require(prompt.tourOnScreen)
         #expect(tour.pages.map(\.text) == ["c"])
-        #expect(tour.chefFetchedAtMs == nil)
+        #expect(tour.chefSeenUpToMs == nil)
     }
 
     @Test func automaticOffNeverShowsButForcedDoes() async {

@@ -79,6 +79,9 @@ public final class WhatsNewPrompt {
     public private(set) var seen: WhatsNewSeen?
     /// It came up by itself this launch, so the rating popup waits for another day (one popup).
     public private(set) var shownThisSession = false
+    /// This launch is a fresh install's first: nothing comes up by itself, even a Chef request
+    /// that ships before they get past signing in.
+    @ObservationIgnored private var isFirstLaunch = false
 
     /// Debug only: show the tour whatever's been seen (`-PoddleWhatsNew YES`), start on a page
     /// (`-PoddleWhatsNewPage 3`, from 1), and add a made-up Chef request (`-PoddleFakeChefShipped YES`).
@@ -134,6 +137,7 @@ public final class WhatsNewPrompt {
             appVersion: appVersion, nowMs: nowMs
         )
         seen = start
+        isFirstLaunch = stored == nil && isFreshInstall
         if stored == nil { save(start) }
     }
 
@@ -141,20 +145,24 @@ public final class WhatsNewPrompt {
     public func check() async {
         guard let seen, phase == .notChecked, !isAutomaticOff || isForced else { return }
         send(.startCheck)
+        guard !isFirstLaunch || isForced else {
+            send(.found(nil))
+            return
+        }
         // Forced (screenshots) shows the newest notes, even before the version's been bumped.
         let release = isForced
             ? WhatsNewRules.findLatestRelease(in: releases, appVersion: "\(Int.max)")
             : WhatsNewRules.findUnseenRelease(in: releases, appVersion: appVersion, seenVersion: seen.version)
         let chefSinceMs = isForced ? 0 : seen.chefShippedAtMs ?? nowMs
-        let fetchedAtMs = nowMs
         var requests = await fetchChefShippedInTime(sinceMs: chefSinceMs)
         if hasFakeChefRequest {
             // Instead of what Chef said, so screenshots always show the same page.
-            requests = [ChefShippedRequest(id: "fake", text: "Sleep can now stop at the end of a chapter.", shippedAtMs: fetchedAtMs)]
+            requests = [ChefShippedRequest(id: "fake", text: "Sleep can now stop at the end of a chapter.", shippedAtMs: nowMs)]
         }
         let chefPages = WhatsNewRules.listChefPages(requests ?? [], after: chefSinceMs)
         send(.found(WhatsNewRules.findTour(
-            release: release, chefPages: chefPages, chefFetchedAtMs: requests == nil ? nil : fetchedAtMs
+            release: release, chefPages: chefPages,
+            chefSeenUpToMs: WhatsNewRules.findChefSeenUpTo(requests ?? [], after: chefSinceMs)
         )))
     }
 
@@ -167,7 +175,7 @@ public final class WhatsNewPrompt {
     /// Settings' "What's new": the latest release's pages, straight away.
     public func replayLatest() {
         guard let release = WhatsNewRules.findLatestRelease(in: releases, appVersion: appVersion),
-              let tour = WhatsNewRules.findTour(release: release, chefPages: [], chefFetchedAtMs: nil) else { return }
+              let tour = WhatsNewRules.findTour(release: release, chefPages: [], chefSeenUpToMs: nil) else { return }
         startPage = 0
         send(.replay(tour))
     }

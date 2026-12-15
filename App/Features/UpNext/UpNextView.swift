@@ -71,6 +71,8 @@ struct UpNextView: View {
         .onChange(of: store.queueOrder) { _, next in
             if next != .manual && editMode.isEditing { editMode = .inactive }
         }
+        // Reordering: What's new waits rather than landing mid-drag.
+        .onChange(of: editMode.isEditing) { _, editing in app.upNextEditing = editing }
         #endif
     }
 

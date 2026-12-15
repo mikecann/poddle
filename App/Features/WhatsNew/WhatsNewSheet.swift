@@ -14,8 +14,12 @@ struct WhatsNewSheet: View {
     @State private var page: Int
     /// Which side the next page slides in from: 1 from the right, -1 from the left.
     @State private var direction: CGFloat = 1
-    /// The sheet fits its content, up to the whole screen.
-    @State private var height: CGFloat = 640
+    /// The sheet fits its parts, up to the whole screen: the top row, the middle (its natural
+    /// height, even while it scrolls), Next, and the home indicator's room below.
+    @State private var topHeight: CGFloat = 60
+    @State private var middleHeight: CGFloat = 420
+    @State private var footerHeight: CGFloat = 90
+    @State private var bottomInset: CGFloat = 34
 
     init(tour: WhatsNewTour, startPage: Int = 0) {
         self.tour = tour
@@ -25,35 +29,49 @@ struct WhatsNewSheet: View {
     private var isLast: Bool { page == tour.pages.count - 1 }
 
     var body: some View {
-        // With big text the middle scrolls, so Next or Done is always on screen.
-        ViewThatFits(in: .vertical) {
-            content
-            ScrollView { content }.scrollBounceBehavior(.basedOnSize)
+        VStack(spacing: 0) {
+            navigationRow
+                .padding(.top, 14)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topHeight = $0 }
+            // With big text or a long page the middle scrolls; the top row and Next stay put.
+            ViewThatFits(in: .vertical) {
+                middle
+                ScrollView { middle }.scrollBounceBehavior(.basedOnSize)
+            }
+            footer
+                .padding(.top, 22)
+                .padding(.bottom, 12)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
         }
         .padding(.horizontal, 22)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
         .contentShape(.rect)
         .gesture(swipe)
         .sensoryFeedback(.selection, trigger: page)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("whatsNew")
-        .poddleSheet(detents: [.height(height)])
+        .poddleSheet(detents: [.height(topHeight + middleHeight + footerHeight + bottomInset)])
     }
 
-    private var content: some View {
+    private var middle: some View {
         VStack(spacing: 0) {
-            navigationRow
             WhatsNewArtView(art: tour.pages[page].art, isAnimated: !reduceMotion)
                 .id(page)
                 .modifier(SlideIn(trigger: page, direction: direction, isOn: !reduceMotion))
-                .padding(.top, 4)
             words
                 .modifier(SlideIn(trigger: page, direction: direction, isOn: !reduceMotion))
                 .padding(.top, 20)
+        }
+        .padding(.top, 4)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { middleHeight = $0 }
+    }
+
+    private var footer: some View {
+        VStack(spacing: 4) {
             PoddleButton(title: isLast ? "Done" : "Next", kind: .primary, large: true) {
                 isLast ? dismiss() : turn(to: page + 1)
             }
             .accessibilityIdentifier("whatsNew.next")
-            .padding(.top, 22)
             if let url = tour.detailsUrl {
                 Button { openURL(url) } label: {
                     Text("Full release notes \(Image(systemName: "arrow.up.right"))")
@@ -63,12 +81,8 @@ struct WhatsNewSheet: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .padding(.top, 4)
             }
         }
-        .padding(.top, 14)
-        .padding(.bottom, 12)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 + 16 }
     }
 
     private var navigationRow: some View {

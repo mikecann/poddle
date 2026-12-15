@@ -6,7 +6,7 @@
       "detailsUrl": null,
       "pages": [
         { "art": "episodeAges", "title": "See how old each episode is", "text": "Every episode in Up Next says when it came out, so the stale ones are easy to spot." },
-        { "art": "queueOrder", "title": "Sort Up Next your way", "text": "Tap ⇅ to play newest or oldest first, or keep your own order. Priority shows always go to the top." },
+        { "art": "queueOrder", "title": "Sort Up Next your way", "text": "Tap ⇅ and pick Auto to play newest or oldest first, with your priority shows on top. Or stay on Manual and keep your own order." },
         { "art": "twoPhones", "title": "Up Next stays in step", "text": "Remove or archive an episode on one device and it stays gone on the others." }
       ]
     }

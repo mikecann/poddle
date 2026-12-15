@@ -83,14 +83,14 @@ public struct WhatsNewTour: Equatable, Sendable, Identifiable {
     public let id = UUID()
     public var pages: [WhatsNewPage]
     public var detailsUrl: URL?
-    /// When Chef was asked what shipped, if it answered. Closing the tour marks everything up to
-    /// then as seen, as ChefKit's own sheet did.
-    public var chefFetchedAtMs: Double?
+    /// The newest shipped time (the server's) of the Chef requests on it. Closing the tour marks
+    /// Chef seen up to here. Nil when there were none, or Chef didn't answer.
+    public var chefSeenUpToMs: Double?
 
-    public init(pages: [WhatsNewPage], detailsUrl: URL? = nil, chefFetchedAtMs: Double? = nil) {
+    public init(pages: [WhatsNewPage], detailsUrl: URL? = nil, chefSeenUpToMs: Double? = nil) {
         self.pages = pages
         self.detailsUrl = detailsUrl
-        self.chefFetchedAtMs = chefFetchedAtMs
+        self.chefSeenUpToMs = chefSeenUpToMs
     }
 }
 
@@ -158,11 +158,17 @@ public enum WhatsNewRules {
             }
     }
 
+    /// The newest shipped time among the requests after `seenAtMs`: how far closing the tour
+    /// marks Chef seen. The server's times, never this device's clock, which can be off either way.
+    public static func findChefSeenUpTo(_ requests: [ChefShippedRequest], after seenAtMs: Double) -> Double? {
+        requests.map(\.shippedAtMs).filter { $0 > seenAtMs }.max()
+    }
+
     /// The release's pages then Chef's, or nil when there's nothing to show.
-    public static func findTour(release: WhatsNewRelease?, chefPages: [WhatsNewPage], chefFetchedAtMs: Double?) -> WhatsNewTour? {
+    public static func findTour(release: WhatsNewRelease?, chefPages: [WhatsNewPage], chefSeenUpToMs: Double?) -> WhatsNewTour? {
         let pages = (release?.pages ?? []) + chefPages
         guard !pages.isEmpty else { return nil }
-        return WhatsNewTour(pages: pages, detailsUrl: release?.detailsUrl, chefFetchedAtMs: chefFetchedAtMs)
+        return WhatsNewTour(pages: pages, detailsUrl: release?.detailsUrl, chefSeenUpToMs: chefSeenUpToMs)
     }
 
     /// What counts as seen the first time the tour looks on this device. A fresh install has seen
@@ -175,13 +181,13 @@ public enum WhatsNewRules {
         return WhatsNewSeen(version: nil, chefShippedAtMs: chefKitSeenAtMs ?? nowMs)
     }
 
-    /// Seen once a tour's closed: this version's notes, and Chef's up to when it was asked.
+    /// Seen once a tour's closed: this version's notes, and Chef's up to the newest it showed.
     /// Neither ever goes backwards.
     public static func getSeenAfterDismissing(_ tour: WhatsNewTour, seen: WhatsNewSeen, appVersion: String) -> WhatsNewSeen {
         var next = seen
         if next.version.map({ compareVersions(appVersion, $0) > 0 }) ?? true { next.version = appVersion }
-        if let fetchedAtMs = tour.chefFetchedAtMs {
-            next.chefShippedAtMs = max(fetchedAtMs, seen.chefShippedAtMs ?? 0)
+        if let upToMs = tour.chefSeenUpToMs {
+            next.chefShippedAtMs = max(upToMs, seen.chefShippedAtMs ?? 0)
         }
         return next
     }

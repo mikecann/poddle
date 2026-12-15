@@ -89,6 +89,8 @@ final class AppModel {
     /// The What's new tour after an update (WhatsNewDirector).
     let whatsNew = WhatsNewPrompt()
     var showYearInReview = false
+    /// Up Next is in Edit (reordering), so nothing pops up over it.
+    var upNextEditing = false
     /// Pre-filled search for screenshots.
     var discoverQuery = ""
     var fakeClipboard: String?
