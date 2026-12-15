@@ -4,6 +4,7 @@ import PoddleKit
 /// An Up Next row: artwork, show line, title and the length/download line.
 struct EpisodeRow: View {
     @Environment(PoddleStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var item: EpisodeItem
     var showGrip = false
     var priorityRank: Int? = nil
@@ -18,7 +19,7 @@ struct EpisodeRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 showLine
                 Text(item.episode.title)
-                    .font(.text(16, .bold)).tracking(-0.1)
+                    .textFont(16, .bold).tracking(-0.1)
                     .foregroundStyle(Palette.ink)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -48,7 +49,7 @@ struct EpisodeRow: View {
         HStack(spacing: 6) {
             if isFresh { NewDot() }
             Text(item.podcast.title)
-                .font(.rounded(11.5, .heavy)).tracking(0.8).textCase(.uppercase)
+                .roundedFont(11.5, .heavy).tracking(0.8).textCase(.uppercase)
                 .foregroundStyle(Palette.ink2)
                 .lineLimit(1)
             if let priorityRank { PriorityRankBadge(rank: priorityRank) }
@@ -57,7 +58,11 @@ struct EpisodeRow: View {
     }
 
     @ViewBuilder private var metaLine: some View {
-        HStack(spacing: 7) {
+        // At the accessibility text sizes there's no room for it all on one line, so it stacks.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+            : AnyLayout(HStackLayout(spacing: 7))
+        layout {
             if item.isInProgress { ProgressBar(value: item.progress) }
             // How long ago it came out (Mike, 5 Nov 2026): "15 minutes ago", "3 days ago".
             Text(Format.episodeAge(item.episode.pubDate)).foregroundStyle(Palette.ink2)
@@ -72,7 +77,7 @@ struct EpisodeRow: View {
                 Text("Not downloaded").foregroundStyle(Palette.ink3)
             }
         }
-        .font(.text(13, .semibold))
+        .textFont(13, .semibold)
         .monospacedDigit()
         .lineLimit(1)
     }
@@ -256,13 +261,13 @@ struct ShowNotesPreview: View {
                 ArtworkView(podcast: item.podcast, size: 52, cornerRadius: 11)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.podcast.title).capsLabel(11)
-                    Text(item.episode.title).font(.rounded(17, .bold)).foregroundStyle(Palette.ink).lineLimit(2)
+                    Text(item.episode.title).roundedFont(17, .bold).foregroundStyle(Palette.ink).lineLimit(2)
                 }
             }
             Text("\(Format.relativeDate(item.episode.pubDate)) · \(Format.duration(item.duration))")
-                .font(.text(12.5, .medium)).foregroundStyle(Palette.ink2)
+                .textFont(12.5, .medium).foregroundStyle(Palette.ink2)
             Text(item.episode.showNotesHTML.strippingHTML)
-                .font(.text(14.5)).foregroundStyle(Palette.body)
+                .textFont(14.5).foregroundStyle(Palette.body)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(18)

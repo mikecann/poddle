@@ -60,9 +60,9 @@ struct BrandPlaceholder: View {
         VStack(spacing: 10) {
             Companion(pose: pose, motion: CompanionMotion.natural(for: pose), size: size, tappable: true)
                 .frame(height: size)
-            Text(title).font(.rounded(21, .heavy)).foregroundStyle(Palette.ink)
+            Text(title).roundedFont(21, .heavy).foregroundStyle(Palette.ink)
                 .multilineTextAlignment(.center)
-            Text(message).font(.text(15, .medium)).foregroundStyle(Palette.ink2)
+            Text(message).textFont(15, .medium).foregroundStyle(Palette.ink2)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }

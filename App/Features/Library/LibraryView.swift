@@ -40,6 +40,7 @@ struct LibraryView: View {
         Group {
             if layout == "grid" {
                 ScrollView {
+                    // Shows side by side: grows only as far as the biggest standard text size.
                     VStack(spacing: 0) {
                         header
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 100, maximum: 160), spacing: 14, alignment: .top)], spacing: 18) {
@@ -54,11 +55,13 @@ struct LibraryView: View {
                         .padding(.top, 8)
                         empty
                     }
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }
                 .accessibilityIdentifier("library.grid")
             } else {
                 List {
-                    header.plainListRow()
+                    // Its controls sit side by side, so it stops at the biggest standard size.
+                    header.dynamicTypeSize(...DynamicTypeSize.xxxLarge).plainListRow()
                     ForEach(shows) { p in
                         listRow(p)
                             .cloudCard()
@@ -136,7 +139,7 @@ struct LibraryView: View {
             .overlay(alignment: .topTrailing) {
                 let n = store.unplayedCount(p.id)
                 if n > 0 {
-                    Text("\(n)").font(.rounded(13, .heavy)).foregroundStyle(Palette.onTomato)
+                    Text("\(n)").roundedFont(13, .heavy).foregroundStyle(Palette.onTomato)
                         .padding(.horizontal, 6).frame(minWidth: 25, minHeight: 25)
                         .background(Palette.chipOn, in: Capsule())
                         .overlay(Capsule().stroke(Palette.paper, lineWidth: 2.5))
@@ -144,11 +147,11 @@ struct LibraryView: View {
                 }
             }
             HStack(spacing: 4) {
-                Text(p.title).font(.text(14, .bold)).foregroundStyle(Palette.ink).lineLimit(1)
+                Text(p.title).textFont(14, .bold).foregroundStyle(Palette.ink).lineLimit(1)
                 if store.settings(for: p.id).hasOverrides { PinGlyph().frame(width: 10, height: 10).foregroundStyle(Palette.goldInk) }
             }
             Text(store.latestPubDate(p.id).map { "Updated \(Format.relativeDate($0).lowercasedIfRelative)" } ?? p.author)
-                .font(.text(12, .medium)).foregroundStyle(Palette.ink2).lineLimit(1)
+                .textFont(12, .medium).foregroundStyle(Palette.ink2).lineLimit(1)
         }
     }
 
@@ -157,13 +160,13 @@ struct LibraryView: View {
             ArtworkView(podcast: p, size: 56, cornerRadius: 12)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(p.title).font(.text(16, .bold)).foregroundStyle(Palette.ink).lineLimit(1)
+                    Text(p.title).textFont(16, .bold).foregroundStyle(Palette.ink).lineLimit(1)
                     if p.isPrivate { PrivateBadge() }
                     if let speed = store.settings(for: p.id).speed { OverridePin(text: Format.speed(speed)) }
                 }
-                Text(p.author).font(.text(13)).foregroundStyle(Palette.ink2).lineLimit(1)
+                Text(p.author).textFont(13).foregroundStyle(Palette.ink2).lineLimit(1)
                 let n = store.unplayedCount(p.id)
-                Text(n == 0 ? "All played" : "\(n) unplayed").font(.text(12, .semibold))
+                Text(n == 0 ? "All played" : "\(n) unplayed").textFont(12, .semibold)
                     .foregroundStyle(n == 0 ? Palette.ink3 : Palette.tomato)
             }
             Spacer()

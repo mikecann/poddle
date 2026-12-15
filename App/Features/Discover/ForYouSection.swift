@@ -14,10 +14,10 @@ struct ForYouSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
-                Text("For you").font(.rounded(22, .heavy)).foregroundStyle(Palette.ink)
+                Text("For you").roundedFont(22, .heavy).foregroundStyle(Palette.ink)
                 Spacer()
                 if let refreshedAt = forYou.refreshedAt, forYou.hasKey, !forYou.picks.isEmpty {
-                    Text("Updated \(Format.relativeDate(refreshedAt).replacingOccurrences(of: "Today", with: "today").replacingOccurrences(of: "Yesterday", with: "yesterday"))").font(.text(13.5, .semibold)).foregroundStyle(Palette.ink2)
+                    Text("Updated \(Format.relativeDate(refreshedAt).replacingOccurrences(of: "Today", with: "today").replacingOccurrences(of: "Yesterday", with: "yesterday"))").textFont(13.5, .semibold).foregroundStyle(Palette.ink2)
                 }
             }
             .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 8)
@@ -30,7 +30,7 @@ struct ForYouSection: View {
                     if forYou.refreshing {
                         HStack(spacing: 10) {
                             ProgressView().tint(Palette.tomato)
-                            Text("Finding episodes for you…").font(.text(15, .medium)).foregroundStyle(Palette.ink2)
+                            Text("Finding episodes for you…").textFont(15, .medium).foregroundStyle(Palette.ink2)
                         }
                         .padding(.horizontal, 20).padding(.vertical, 10)
                         .accessibilityIdentifier("forYou.loading")
@@ -55,9 +55,9 @@ struct ForYouSection: View {
 
     private var offer: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Get episodes picked for you").font(.text(17, .bold)).foregroundStyle(Palette.ink)
+            Text("Get episodes picked for you").textFont(17, .bold).foregroundStyle(Palette.ink)
             Text("Poddle searches podcast transcripts with Exa, using your own key, so you pay Exa directly: about 50c a month. It sends the titles of episodes you've starred or listened to lately (or, if you're new, the shows you follow), never your private shows.")
-                .font(.text(14.5)).foregroundStyle(Palette.body)
+                .textFont(14.5).foregroundStyle(Palette.body)
             PoddleButton(title: "Add your Exa key", kind: .primary, action: addKey)
                 .padding(.top, 8)
                 .accessibilityIdentifier("forYou.addKey")
@@ -69,7 +69,7 @@ struct ForYouSection: View {
     }
 
     private func notice(_ text: String) -> some View {
-        Text(text).font(.text(14.5)).foregroundStyle(Palette.ink2)
+        Text(text).textFont(14.5).foregroundStyle(Palette.ink2)
             .padding(.horizontal, 20).padding(.bottom, 8)
             .accessibilityIdentifier("forYou.notice")
     }
@@ -80,14 +80,14 @@ struct ForYouSection: View {
         return HStack(spacing: 12) {
             ArtworkView(title: pick.showTitle, artworkURL: pick.artworkURL, size: 56, cornerRadius: 12)
             VStack(alignment: .leading, spacing: 2) {
-                Text(pick.title).font(.text(15.5, .bold)).foregroundStyle(Palette.ink).lineLimit(2)
-                Text(details.joined(separator: " · ")).font(.text(13)).foregroundStyle(Palette.ink2).lineLimit(1)
-                Text(pick.reason).font(.text(12.5, .semibold)).foregroundStyle(Palette.tomatoText).lineLimit(2).padding(.top, 2)
+                Text(pick.title).textFont(15.5, .bold).foregroundStyle(Palette.ink).lineLimit(2)
+                Text(details.joined(separator: " · ")).textFont(13).foregroundStyle(Palette.ink2).lineLimit(1)
+                Text(pick.reason).textFont(12.5, .semibold).foregroundStyle(Palette.tomatoText).lineLimit(2).padding(.top, 2)
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 8) {
                 if let position = pick.chartPosition {
-                    Text("#\(position) chart").font(.text(11.5, .bold)).foregroundStyle(Palette.goldInk)
+                    Text("#\(position) chart").textFont(11.5, .bold).foregroundStyle(Palette.goldInk)
                         .padding(.horizontal, 7).padding(.vertical, 2)
                         .background(Palette.goldBg, in: Capsule())
                         .fixedSize()
@@ -115,13 +115,13 @@ struct ExaKeySheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Your Exa key").font(.rounded(24, .heavy)).foregroundStyle(Palette.ink)
+            Text("Your Exa key").roundedFont(24, .heavy).foregroundStyle(Palette.ink)
             Text("Sign up at Exa, make an API key and paste it here. Poddle keeps it encrypted and only uses it for your suggestions, about once a week.")
-                .font(.text(15)).foregroundStyle(Palette.body)
+                .textFont(15).foregroundStyle(Palette.body)
             Link("Get a key from Exa", destination: URL(string: "https://dashboard.exa.ai/api-keys")!)
-                .font(.text(15, .bold)).tint(Palette.tomato)
+                .textFont(15, .bold).tint(Palette.tomato)
             SecureField("Paste your key", text: $key)
-                .font(.mono(14))
+                .monoFont(14)
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 #endif
@@ -130,7 +130,7 @@ struct ExaKeySheet: View {
                 .well(Capsule())
                 .accessibilityIdentifier("forYou.keyField")
             if let failed {
-                Text(failed).font(.text(14)).foregroundStyle(Palette.tomatoText)
+                Text(failed).textFont(14).foregroundStyle(Palette.tomatoText)
             }
             HStack {
                 PoddleButton(title: "Cancel", kind: .quiet) { dismiss() }
@@ -189,11 +189,11 @@ struct ExaKeyRow: View {
                     }
                 }
                 .disabled(removing)
-                .font(.text(15, .bold)).foregroundStyle(Palette.tomato).buttonStyle(.plain)
+                .textFont(15, .bold).foregroundStyle(Palette.tomato).buttonStyle(.plain)
                 .accessibilityIdentifier("settings.exaKey.remove")
             } else {
                 Button("Add") { adding = true }
-                    .font(.text(15, .bold)).foregroundStyle(Palette.tomato).buttonStyle(.plain)
+                    .textFont(15, .bold).foregroundStyle(Palette.tomato).buttonStyle(.plain)
                     .accessibilityIdentifier("settings.exaKey.add")
             }
         }

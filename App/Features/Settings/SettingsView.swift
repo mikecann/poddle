@@ -255,8 +255,8 @@ struct SettingsView: View {
 
                 VStack(spacing: 6) {
                     AppMark(size: 44)
-                    Text("Poddle").font(.rounded(17, .heavy)).foregroundStyle(Palette.ink)
-                    Text("Version \(Self.version) · \(app.isMock ? "sample data" : "synced with Convex")").font(.text(12.5)).foregroundStyle(Palette.ink2)
+                    Text("Poddle").roundedFont(17, .heavy).foregroundStyle(Palette.ink)
+                    Text("Version \(Self.version) · \(app.isMock ? "sample data" : "synced with Convex")").textFont(12.5).foregroundStyle(Palette.ink2)
                 }
                 .padding(.top, 30).padding(.bottom, 12)
                 ListeningBrandFooter()
@@ -341,11 +341,11 @@ struct SettingsView: View {
                 Cell(title: "Sample data", subtitle: "Launched with -PoddleMock. Nothing is synced.", icon: "shippingbox", iconTint: Palette.mustard) { EmptyView() }
             } else if let c = store.connection {
                 Cell(title: "Connection", subtitle: c.deploymentName, icon: "antenna.radiowaves.left.and.right", iconTint: c.connected ? Palette.fern : Palette.ink3) {
-                    Text(c.connected ? "Live" : "Offline").font(.text(14, .medium)).foregroundStyle(Palette.ink2)
+                    Text(c.connected ? "Live" : "Offline").textFont(14, .medium).foregroundStyle(Palette.ink2)
                 }
                 if c.pending > 0 {
                     Cell(title: "Waiting to sync", subtitle: "Sent in order when the connection's back") {
-                        Text("\(c.pending)").font(.text(15, .semibold)).monospacedDigit().foregroundStyle(Palette.ink2)
+                        Text("\(c.pending)").textFont(15, .semibold).monospacedDigit().foregroundStyle(Palette.ink2)
                     }
                 }
                 if c.failed > 0 {
@@ -360,7 +360,7 @@ struct SettingsView: View {
                 }
                 if let at = c.lastSyncAt {
                     Cell(title: "Last caught up") {
-                        Text(Date(timeIntervalSince1970: at / 1000), style: .relative).font(.text(14)).foregroundStyle(Palette.ink2)
+                        Text(Date(timeIntervalSince1970: at / 1000), style: .relative).textFont(14).foregroundStyle(Palette.ink2)
                     }
                 }
             } else {

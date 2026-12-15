@@ -34,10 +34,10 @@ struct MiniPlayer: View {
         HStack(spacing: 12) {
             ArtworkView(podcast: item.podcast, size: 46, cornerRadius: 12)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.episode.title).font(.text(15.5, .bold)).foregroundStyle(Palette.ink).lineLimit(1)
+                Text(item.episode.title).textFont(15.5, .bold).foregroundStyle(Palette.ink).lineLimit(1)
                 // Real time left, no speed (Mike, 27 Oct 2026). Now Playing still shows the sped-up time.
                 Text("\(Format.duration(player.remaining)) left").monospacedDigit()
-                    .font(.text(13, .semibold))
+                    .textFont(13, .semibold)
                     .foregroundStyle(Palette.ink2)
                     .lineLimit(1)
                 CurlProgressBar(value: player.progress, height: 7)
@@ -112,7 +112,8 @@ struct PoddleTabBar: View {
                         Image(systemName: on ? tab.selectedImage : tab.systemImage)
                             .font(.system(size: 22, weight: on ? .bold : .medium))
                             .frame(height: 27)
-                        Text(tab.title).font(.text(11, on ? .heavy : .semibold))
+                        Text(tab.title).textFont(11, on ? .heavy : .semibold)
+                            .lineLimit(1).minimumScaleFactor(0.8)
                     }
                     .foregroundStyle(on ? Palette.tomato : Palette.ink3)
                     .frame(maxWidth: .infinity)

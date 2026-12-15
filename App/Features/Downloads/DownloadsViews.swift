@@ -11,9 +11,9 @@ struct MobileAllowanceChip: View {
                 if let remaining = downloader.mobileAllowanceRemaining {
                     HStack(spacing: 8) {
                         Image(systemName: "antenna.radiowaves.left.and.right").font(.system(size: 12, weight: .bold))
-                        Text("Mobile downloads · \(Self.left(remaining))").font(.text(13, .semibold)).monospacedDigit()
+                        Text("Mobile downloads · \(Self.left(remaining))").textFont(13, .semibold).monospacedDigit()
                         Button("Stop") { withAnimation { downloader.stopMobileAllowance() } }
-                            .font(.text(13, .bold))
+                            .textFont(13, .bold)
                             .foregroundStyle(Palette.tomato)
                             .accessibilityLabel("Stop mobile downloads")
                     }

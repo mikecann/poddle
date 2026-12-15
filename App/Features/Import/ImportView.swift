@@ -36,17 +36,17 @@ struct ImportView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     step(1, title: "Export from Overcast", state: openedOvercast || file != nil ? .done : .current) {
                         Text("Sign in at overcast.fm/account and tap \(Text("All data").fontWeight(.semibold).foregroundStyle(Palette.ink)) under OPML export. That one includes your play history.")
-                            .font(.text(14)).foregroundStyle(Palette.ink2)
+                            .textFont(14).foregroundStyle(Palette.ink2)
                         HStack(spacing: 8) {
                             Image(systemName: "lock").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.ink3)
-                            Text("overcast.fm/account").font(.text(13.5, .medium)).foregroundStyle(Palette.ink)
+                            Text("overcast.fm/account").textFont(13.5, .medium).foregroundStyle(Palette.ink)
                             Spacer()
                             Button {
                                 openedOvercast = true
                                 openURL(URL(string: "https://overcast.fm/account")!)
                             } label: {
                                 HStack(spacing: 4) { Text("Open"); Image(systemName: "arrow.up.right").font(.system(size: 11, weight: .heavy)) }
-                                    .font(.text(14, .bold)).foregroundStyle(Palette.tomato)
+                                    .textFont(14, .bold).foregroundStyle(Palette.tomato)
                                     .padding(.horizontal, 12).frame(height: 32)
                                     .background(Palette.blush, in: Capsule())
                             }
@@ -63,13 +63,13 @@ struct ImportView: View {
                             HStack(spacing: 10) {
                                 OPMLIcon()
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(file.name).font(.text(14, .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
+                                    Text(file.name).textFont(14, .semibold).foregroundStyle(Palette.ink).lineLimit(1)
                                     Text("\(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file)) · \(file.folder)")
-                                        .font(.text(12)).foregroundStyle(Palette.ink2)
+                                        .textFont(12).foregroundStyle(Palette.ink2)
                                 }
                                 Spacer()
                                 if !started {
-                                    Button("Change") { pickingFile = true }.font(.text(14, .bold)).foregroundStyle(Palette.tomato)
+                                    Button("Change") { pickingFile = true }.textFont(14, .bold).foregroundStyle(Palette.tomato)
                                         .accessibilityIdentifier("import.changeFile")
                                 }
                             }
@@ -82,7 +82,7 @@ struct ImportView: View {
                                 .accessibilityIdentifier("import.chooseFile")
                         }
                         if let error {
-                            Text(error).font(.text(13, .medium)).foregroundStyle(Palette.tomato).padding(.top, 6)
+                            Text(error).textFont(13, .medium).foregroundStyle(Palette.tomato).padding(.top, 6)
                         }
                     }
 
@@ -103,7 +103,7 @@ struct ImportView: View {
                         }
                         .accessibilityIdentifier("import.seeStats")
                         Button("Set per-show speeds next") { app.paths[.library] = []; app.tab = .library }
-                            .font(.text(17, .bold)).foregroundStyle(Palette.tomato).frame(height: 50)
+                            .textFont(17, .bold).foregroundStyle(Palette.tomato).frame(height: 50)
                             .accessibilityIdentifier("import.perShowSpeeds")
                     }
                     .padding(.horizontal, 16).padding(.top, 8)
@@ -143,13 +143,13 @@ struct ImportView: View {
     private var speedQuestion: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Overcast's export has no listening log, so we estimate your hours from what you played. What speed did you usually listen at?")
-                .font(.text(14)).foregroundStyle(Palette.ink2)
+                .textFont(14).foregroundStyle(Palette.ink2)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 ForEach([1.0, 1.25, 1.5, 1.8, 2.0], id: \.self) { p in
                     let on = abs(p - speed) < 0.001
                     Button { speed = p } label: {
-                        Text(Format.speed(p)).font(.rounded(14, .heavy))
+                        Text(Format.speed(p)).roundedFont(14, .heavy)
                             .foregroundStyle(on ? Palette.chipOnText : Palette.ink)
                             .frame(maxWidth: .infinity, minHeight: 36)
                             .raised(Capsule(), fill: on ? Palette.chipOn : Palette.card)
@@ -160,7 +160,7 @@ struct ImportView: View {
                 }
             }
             HStack {
-                Text("Something else").font(.text(14)).foregroundStyle(Palette.ink2)
+                Text("Something else").textFont(14).foregroundStyle(Palette.ink2)
                 Spacer()
                 WellStepper(text: Format.speedPrecise(speed) + "×",
                             onDecrement: { speed = Speed.snap(speed - 0.05) }, onIncrement: { speed = Speed.snap(speed + 0.05) })
@@ -179,7 +179,7 @@ struct ImportView: View {
                 Text(p.phase == .done ? "Done" : p.phase == .failed ? "Failed" : "\(Int(p.fraction * 100))%")
                     .contentTransition(.numericText())
             }
-            .font(.mono(10, .semibold)).tracking(1).textCase(.uppercase).foregroundStyle(Palette.ink3)
+            .monoFont(10, .semibold).tracking(1).textCase(.uppercase).foregroundStyle(Palette.ink3)
 
             HStack(spacing: 0) {
                 big(Format.count(p.podcasts), "podcasts")
@@ -202,7 +202,7 @@ struct ImportView: View {
                     Text("Matching episodes to their feeds… Played state, progress and stars all come across.")
                 }
             }
-            .font(.text(12.5)).foregroundStyle(Palette.ink2)
+            .textFont(12.5).foregroundStyle(Palette.ink2)
             .padding(.top, 10)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -219,9 +219,9 @@ struct ImportView: View {
 
     private func big(_ value: String, _ label: String) -> some View {
         VStack(spacing: 2) {
-            Text(value).font(.rounded(22, .heavy)).tracking(-0.44).foregroundStyle(Palette.ink)
+            Text(value).roundedFont(22, .heavy).tracking(-0.44).foregroundStyle(Palette.ink)
                 .monospacedDigit().contentTransition(.numericText())
-            Text(label).font(.text(11, .medium)).foregroundStyle(Palette.ink2).lineLimit(1).minimumScaleFactor(0.8)
+            Text(label).textFont(11, .medium).foregroundStyle(Palette.ink2).lineLimit(1).minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity)
     }
@@ -248,7 +248,7 @@ struct ImportView: View {
                 if state == .done {
                     Image(systemName: "checkmark").font(.system(size: 14, weight: .black))
                 } else {
-                    Text("\(n)").font(.rounded(15, .heavy))
+                    Text("\(n)").roundedFont(15, .heavy)
                 }
             }
             .foregroundStyle(Palette.creamWhite)
@@ -261,7 +261,7 @@ struct ImportView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.rounded(17, .heavy)).foregroundStyle(state == .todo ? Palette.ink3 : Palette.ink)
+                Text(title).roundedFont(17, .heavy).foregroundStyle(state == .todo ? Palette.ink3 : Palette.ink)
                     .contentTransition(.opacity)
                 if state != .todo || n == 3 { content() }
             }
@@ -302,7 +302,7 @@ private struct OPMLIcon: View {
             .fill(LinearGradient(colors: [Color(hex: 0xF3C53E), Color(hex: 0xE7A93A)], startPoint: .top, endPoint: .bottom))
             .frame(width: 30, height: 36)
             .overlay(alignment: .bottom) {
-                Text("OPML").font(.rounded(7, .heavy)).foregroundStyle(Color(hex: 0x3B2A0B)).padding(.bottom, 5)
+                Text("OPML").roundedFont(7, .heavy).foregroundStyle(Color(hex: 0x3B2A0B)).padding(.bottom, 5)
             }
     }
 }

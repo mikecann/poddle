@@ -95,6 +95,8 @@ private struct PhoneRoot: View {
                     MiniPlayer().padding(.horizontal, 10)
                     PoddleTabBar(selection: $app.tab)
                 }
+                // Fixed-height chrome: grows only as far as the biggest standard text size.
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 // Content scrolling under the bottom bar fades into the paper, so Poddle's strip
                 // never sits on top of a row's text or buttons.
                 .background { BottomFade() }

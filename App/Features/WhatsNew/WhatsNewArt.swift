@@ -107,9 +107,9 @@ private struct QueueOrderScene: View {
             .background(Capsule().fill(Palette.well))
             .frame(width: 190)
             HStack(spacing: 6) {
-                Text("Priority").font(.text(11, .bold)).foregroundStyle(Palette.goldInk)
+                Text("Priority").textFont(11, .bold).foregroundStyle(Palette.goldInk)
                 Text("Newest first \(Image(systemName: "arrow.down"))")
-                    .font(.text(11, .bold))
+                    .textFont(11, .bold)
                     .foregroundStyle(Palette.tomatoText)
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(Capsule().fill(Palette.blush))
@@ -120,14 +120,14 @@ private struct QueueOrderScene: View {
             }
             .padding(.leading, 6)
             MiniRow(show: "SYNTAX", title: "Svelte 5 runes, one year later", tint: Color(hex: 0xF2C230)) {
-                Text("#1").font(.text(10, .heavy)).foregroundStyle(Palette.goldInk)
+                Text("#1").textFont(10, .heavy).foregroundStyle(Palette.goldInk)
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(Capsule().fill(Palette.goldBg))
             }
             .offset(y: isIn ? 0 : 54)
             .animation(.spring(duration: 0.5, bounce: 0.3).delay(0.45), value: isIn)
             MiniRow(show: "ACCIDENTAL TECH PODCAST", title: "649: Six months of Liquid Glass", tint: Color(hex: 0x1D3557)) {
-                Text("Monday").font(.text(10, .semibold)).foregroundStyle(Palette.ink3)
+                Text("Monday").textFont(10, .semibold).foregroundStyle(Palette.ink3)
             }
             Spacer(minLength: 0)
         }
@@ -140,7 +140,7 @@ private struct QueueOrderScene: View {
         let isOn: Bool
         var body: some View {
             Text(text)
-                .font(.text(12, .bold))
+                .textFont(12, .bold)
                 .foregroundStyle(isOn ? Palette.chipOnText : Palette.ink2)
                 .frame(maxWidth: .infinity).frame(height: 26)
                 .background(Capsule().fill(isOn ? Palette.chipOn : .clear))
@@ -228,8 +228,8 @@ private struct MiniRow<Detail: View>: View {
         HStack(spacing: 9) {
             RoundedRectangle(cornerRadius: 7, style: .continuous).fill(tint).frame(width: 36, height: 36)
             VStack(alignment: .leading, spacing: 2) {
-                Text(show).font(.text(8.5, .heavy)).tracking(0.5).foregroundStyle(Palette.ink3)
-                Text(title).font(.text(12, .bold)).foregroundStyle(Palette.ink).lineLimit(1)
+                Text(show).textFont(8.5, .heavy).tracking(0.5).foregroundStyle(Palette.ink3)
+                Text(title).textFont(12, .bold).foregroundStyle(Palette.ink).lineLimit(1)
                 detail
             }
             Spacer(minLength: 0)
@@ -248,7 +248,7 @@ private struct AgePill: View {
     var body: some View {
         // As Up Next writes it, in the accent so it reads as the new bit.
         Text(text)
-            .font(.text(10, .bold))
+            .textFont(10, .bold)
             .foregroundStyle(Palette.tomatoText)
             .scaleEffect(isIn ? 1 : 0.3, anchor: .leading)
             .opacity(isIn ? 1 : 0)

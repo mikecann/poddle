@@ -11,7 +11,7 @@ struct OverridePin: View {
     var body: some View {
         HStack(spacing: 2) {
             PinGlyph().frame(width: 11, height: 11)
-            if let text { Text(text).font(.rounded(11, .bold)) }
+            if let text { Text(text).roundedFont(11, .bold) }
         }
         .padding(.leading, 4)
         .padding(.trailing, text == nil ? 4 : 6)
@@ -25,9 +25,14 @@ struct OverridePin: View {
 
 struct PrivateBadge: View {
     var body: some View {
+        // A fixed-height control: grows only as far as the biggest standard text size.
+        capped.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    @ViewBuilder private var capped: some View {
         HStack(spacing: 3) {
             Image(systemName: "lock").font(.system(size: 9.5, weight: .bold))
-            Text("Private").font(.rounded(11, .bold))
+            Text("Private").roundedFont(11, .bold)
         }
         .padding(.leading, 4).padding(.trailing, 6).padding(.vertical, 1.5)
         .foregroundStyle(Palette.ink2)
@@ -44,8 +49,13 @@ struct NewDot: View {
 struct PriorityRankBadge: View {
     var rank: Int
     var body: some View {
+        // A fixed-height control: grows only as far as the biggest standard text size.
+        capped.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    @ViewBuilder private var capped: some View {
         Text("#\(rank)")
-            .font(.rounded(10.5, .heavy))
+            .roundedFont(10.5, .heavy)
             .monospacedDigit()
             .padding(.horizontal, 6.5)
             .padding(.vertical, 1.5)
@@ -63,7 +73,7 @@ struct SectionRule: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(title)
-                .font(.rounded(11, .heavy))
+                .roundedFont(11, .heavy)
                 .tracking(0.8)
                 .textCase(.uppercase)
                 .foregroundStyle(tint)
@@ -171,6 +181,11 @@ struct Chip: View {
     var action: () -> Void
 
     var body: some View {
+        // A fixed-height control: grows only as far as the biggest standard text size.
+        capped.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    @ViewBuilder private var capped: some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Text(title)
@@ -178,7 +193,7 @@ struct Chip: View {
                     Text("\(count)").foregroundStyle(isOn ? Palette.chipOnText.opacity(0.85) : Palette.ink3)
                 }
             }
-            .font(.text(14, .bold))
+            .textFont(14, .bold)
             .foregroundStyle(isOn ? Palette.chipOnText : Palette.ink)
             .padding(.horizontal, 14)
             .frame(height: 34)
@@ -194,7 +209,12 @@ struct Chip: View {
 struct Tag: View {
     var text: String
     var body: some View {
-        Text(text).font(.text(11.5, .semibold)).foregroundStyle(Palette.ink2)
+        // A fixed-height control: grows only as far as the biggest standard text size.
+        capped.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    @ViewBuilder private var capped: some View {
+        Text(text).textFont(11.5, .semibold).foregroundStyle(Palette.ink2)
             .padding(.horizontal, 9).frame(height: 22)
             .background(Palette.wash, in: Capsule())
     }
@@ -230,15 +250,20 @@ struct TextButton: View {
     var pill = false
     var action: () -> Void
     var body: some View {
+        // A fixed-height control: grows only as far as the biggest standard text size.
+        capped.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    @ViewBuilder private var capped: some View {
         Button(action: action) {
             if pill {
-                Text(title).font(.text(16, .bold)).foregroundStyle(Palette.tomato)
+                Text(title).textFont(16, .bold).foregroundStyle(Palette.tomato)
                     .padding(.horizontal, 16).frame(height: 38)
                     .raised(Capsule())
                     .padding(.horizontal, 4)
                     .frame(minHeight: 44)
             } else {
-                Text(title).font(.text(17, bold ? .bold : .medium)).foregroundStyle(Palette.tomato)
+                Text(title).textFont(17, bold ? .bold : .medium).foregroundStyle(Palette.tomato)
                     .padding(.horizontal, 8).frame(minHeight: 44)
             }
         }
@@ -256,12 +281,17 @@ struct PoddleButton: View {
     var action: () -> Void
 
     var body: some View {
+        // A fixed-height control: grows only as far as the biggest standard text size.
+        capped.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    @ViewBuilder private var capped: some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 if let systemImage { Image(systemName: systemImage).font(.system(size: large ? 18 : 15, weight: .bold)) }
                 if !title.isEmpty { Text(title) }
             }
-            .font(.text(large ? 17 : 15, .bold))
+            .textFont(large ? 17 : 15, .bold)
             .foregroundStyle(kind == .primary ? Palette.onTomato : kind == .quiet ? Palette.tomato : Palette.ink)
             .padding(.horizontal, title.isEmpty ? 0 : 16)
             .frame(minWidth: title.isEmpty ? 40 : nil)
@@ -297,11 +327,16 @@ struct WellStepper: View {
     var id: String? = nil
 
     var body: some View {
+        // A fixed-height control: grows only as far as the biggest standard text size.
+        capped.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    @ViewBuilder private var capped: some View {
         HStack(spacing: 0) {
             RepeatButton(systemImage: "minus", label: "Less", action: onDecrement)
                 .accessibilityIdentifier(id.map { "\($0).less" } ?? "")
             Text(text)
-                .font(.rounded(14, .bold)).monospacedDigit()
+                .roundedFont(14, .bold).monospacedDigit()
                 .foregroundStyle(muted ? Palette.ink3 : gold ? Palette.goldInk : Palette.ink)
                 .frame(minWidth: 46)
                 .contentTransition(.numericText())
@@ -364,6 +399,11 @@ struct PoddleSegmented<Value: Hashable>: View {
     @Namespace private var ns
 
     var body: some View {
+        // A fixed-height control: grows only as far as the biggest standard text size.
+        capped.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    @ViewBuilder private var capped: some View {
         HStack(spacing: 0) {
             ForEach(options, id: \.0) { value, title in
                 let on = value == selection
@@ -376,7 +416,7 @@ struct PoddleSegmented<Value: Hashable>: View {
                         }
                         Text(title).lineLimit(1).minimumScaleFactor(0.8)
                     }
-                    .font(.text(fontSize, .bold))
+                    .textFont(fontSize, .bold)
                     .foregroundStyle(on ? Palette.chipOnText : Palette.ink2)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background {
@@ -439,10 +479,10 @@ struct LargeTitle: View {
     var subtitle: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.rounded(36, .heavy)).tracking(-0.5).foregroundStyle(Palette.ink)
+            Text(title).roundedFont(36, .heavy).tracking(-0.5).foregroundStyle(Palette.ink)
                 .accessibilityAddTraits(.isHeader)
             if let subtitle {
-                Text(subtitle).font(.text(15, .semibold)).foregroundStyle(Palette.ink2).contentTransition(.numericText())
+                Text(subtitle).textFont(15, .semibold).foregroundStyle(Palette.ink2).contentTransition(.numericText())
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -488,7 +528,7 @@ struct BackButton: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "chevron.left").font(.system(size: 18, weight: .bold))
-                Text(title).font(.text(17, .semibold))
+                Text(title).textFont(17, .semibold)
             }
             .foregroundStyle(Palette.tomato)
             .frame(minHeight: 44)
@@ -543,8 +583,8 @@ struct Cell<Accessory: View>: View {
                     .background(iconTint, in: Circle())
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.text(16, .medium)).foregroundStyle(Palette.ink)
-                if let subtitle { Text(subtitle).font(.text(13)).foregroundStyle(Palette.ink2) }
+                Text(title).textFont(16, .medium).foregroundStyle(Palette.ink)
+                if let subtitle { Text(subtitle).textFont(13).foregroundStyle(Palette.ink2) }
             }
             Spacer(minLength: 8)
             accessory
@@ -560,7 +600,7 @@ struct MenuValue: View {
     var isOverride: Bool
     var body: some View {
         HStack(spacing: 4) {
-            Text(text).font(.text(16, isOverride ? .medium : .regular)).lineLimit(1)
+            Text(text).textFont(16, isOverride ? .medium : .regular).lineLimit(1)
             Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink3)
         }
         .foregroundStyle(isOverride ? Palette.goldInk : Palette.ink2)

@@ -94,7 +94,7 @@ private struct SwipeRowModifier: ViewModifier {
     private func tile(_ a: SwipeAction, lit: Bool, grow: Bool) -> some View {
         VStack(spacing: 4) {
             Image(systemName: a.systemImage).font(.system(size: 20, weight: .semibold))
-            Text(a.title).font(.text(12, .semibold)).lineLimit(1).fixedSize()
+            Text(a.title).textFont(12, .semibold).lineLimit(1).fixedSize()
         }
         .foregroundStyle(a.textColor)
         .frame(minWidth: 72, maxWidth: grow ? .infinity : 72, maxHeight: .infinity)

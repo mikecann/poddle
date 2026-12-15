@@ -14,6 +14,11 @@ struct ShowSettingsSheet: View {
     private var g: GlobalSettings { store.global }
 
     var body: some View {
+        // Rows of steppers, pickers and the speed dial: stops at the biggest standard text size.
+        capped.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    @ViewBuilder private var capped: some View {
         ScrollView {
             VStack(spacing: 0) {
                 head
@@ -81,7 +86,7 @@ struct ShowSettingsSheet: View {
                     .accessibilityIdentifier("showSettings.newEpisodes")
                 }
                 Text(newEpisodesExplanation)
-                    .font(.text(12.5)).foregroundStyle(Palette.ink2)
+                    .textFont(12.5).foregroundStyle(Palette.ink2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 32).padding(.top, 8)
 
@@ -111,7 +116,7 @@ struct ShowSettingsSheet: View {
                             store.updateSettings(podcastId) { $0 = previous }
                         }
                     } label: {
-                        Text("Reset everything to my defaults").font(.text(15, .bold)).foregroundStyle(Palette.tomato)
+                        Text("Reset everything to my defaults").textFont(15, .bold).foregroundStyle(Palette.tomato)
                             .padding(.horizontal, 20).frame(height: 44)
                             .background(Palette.blush, in: Capsule())
                     }
@@ -131,8 +136,8 @@ struct ShowSettingsSheet: View {
         HStack(spacing: 12) {
             if let p = store.podcast(podcastId) { ArtworkView(podcast: p, size: 54, cornerRadius: 14) }
             VStack(alignment: .leading, spacing: 1) {
-                Text(store.podcast(podcastId)?.title ?? "").font(.rounded(19, .heavy)).foregroundStyle(Palette.ink).lineLimit(1)
-                Text("Settings for this show only").font(.text(13.5, .semibold)).foregroundStyle(Palette.ink2)
+                Text(store.podcast(podcastId)?.title ?? "").roundedFont(19, .heavy).foregroundStyle(Palette.ink).lineLimit(1)
+                Text("Settings for this show only").textFont(13.5, .semibold).foregroundStyle(Palette.ink2)
             }
             Spacer(minLength: 4)
             TextButton(title: "Done", bold: true, pill: true) { dismiss() }
@@ -154,7 +159,7 @@ struct ShowSettingsSheet: View {
 
     private func label(_ title: String, isOverride: Bool) -> some View {
         HStack(spacing: 6) {
-            Text(title).font(.text(16)).foregroundStyle(Palette.ink)
+            Text(title).textFont(16).foregroundStyle(Palette.ink)
             if isOverride { PinGlyph().frame(width: 12, height: 12).foregroundStyle(Palette.goldInk) }
         }
     }
@@ -220,11 +225,11 @@ private struct SpeedSliderRow: View {
         let shown = drag ?? value
         VStack(spacing: 4) {
             HStack(spacing: 12) {
-                Text("Speed").font(.text(16)).foregroundStyle(Palette.ink)
+                Text("Speed").textFont(16).foregroundStyle(Palette.ink)
                 HStack {
                     RepeatButton(systemImage: "minus", label: "Slower") { onChange(Speed.snap(value - 0.05)) }
                     Spacer()
-                    Text(Format.speedPrecise(shown) + "×").font(.rounded(17, .heavy)).monospacedDigit()
+                    Text(Format.speedPrecise(shown) + "×").roundedFont(17, .heavy).monospacedDigit()
                         .foregroundStyle(isCustom ? Palette.ink : Palette.ink3)
                         .contentTransition(.numericText(value: shown))
                     Spacer()
@@ -239,7 +244,7 @@ private struct SpeedSliderRow: View {
                 let w = geo.size.width
                 let x = { (v: Double) -> CGFloat in CGFloat((v - 0.5) / 2.5) * w }
                 ZStack(alignment: .topLeading) {
-                    Text("DEFAULT").font(.rounded(9, .bold)).tracking(0.36).foregroundStyle(Palette.ink3)
+                    Text("DEFAULT").roundedFont(9, .bold).tracking(0.36).foregroundStyle(Palette.ink3)
                         .fixedSize().position(x: x(defaultSpeed), y: 0)
                     CurlLine().fill(Palette.apricot)
                         .frame(height: 10).offset(y: 14.5)
@@ -275,7 +280,7 @@ private struct SpeedSliderRow: View {
                     if l != "3.0×" { Spacer() }
                 }
             }
-            .font(.rounded(10.5, .semibold)).foregroundStyle(Palette.ink3)
+            .roundedFont(10.5, .semibold).foregroundStyle(Palette.ink3)
         }
         .padding(.horizontal, 16).padding(.bottom, 12)
         .sensoryFeedback(.selection, trigger: Speed.detent(shown))

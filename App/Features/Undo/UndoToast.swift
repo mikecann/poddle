@@ -73,10 +73,10 @@ struct UndoToastView: View {
                     Text(toast.verb).fontWeight(.heavy).foregroundStyle(Palette.inverseInk).fixedSize()
                     Text(toast.subject).foregroundStyle(Palette.inverseInk.opacity(0.78)).lineLimit(1)
                 }
-                .font(.text(14.5, .semibold))
+                .textFont(14.5, .semibold)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Button { app.undo.undo() } label: {
-                    Text("Undo").font(.rounded(16, .heavy)).foregroundStyle(Palette.inverseAccent)
+                    Text("Undo").roundedFont(16, .heavy).foregroundStyle(Palette.inverseAccent)
                         .padding(.horizontal, 14).frame(height: 40)
                         .contentShape(Rectangle())
                 }

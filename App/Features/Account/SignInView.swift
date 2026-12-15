@@ -23,7 +23,7 @@ struct SignInView: View {
                         .frame(height: 190)
                     PoddleWordmark(size: 48)
                     Text("Your shows, your Up Next and your listening stats, on every device you sign in on.")
-                        .font(.text(17, .medium))
+                        .textFont(17, .medium)
                         .foregroundStyle(Palette.ink2)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 12)
@@ -49,7 +49,7 @@ struct SignInView: View {
                             Text(errorMessage)
                         }
                             .accessibilityIdentifier("signIn.error")
-                            .font(.text(14, .medium))
+                            .textFont(14, .medium)
                             .foregroundStyle(Palette.tomato)
                             .multilineTextAlignment(.leading)
                             .padding(.top, 4)
@@ -58,7 +58,7 @@ struct SignInView: View {
                 .disabled(working != nil)
 
                 Text("Signing in with Apple and Google using the same email gets you the same account.")
-                    .font(.text(13.5, .medium))
+                    .textFont(13.5, .medium)
                     .foregroundStyle(Palette.ink3)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 20)
@@ -87,7 +87,7 @@ struct SignInView: View {
                 if working == id { ProgressView().tint(text) } else { icon() }
                 Text(title)
             }
-            .font(.text(17, .bold))
+            .textFont(17, .bold)
             .foregroundStyle(text)
             .frame(maxWidth: .infinity)
             .frame(height: 56)
@@ -103,7 +103,7 @@ struct SignInView: View {
     private var testSignIn: some View {
         VStack(spacing: 8) {
             TextField("Email", text: $testEmail)
-                .font(.mono(14))
+                .monoFont(14)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .keyboardType(.emailAddress)
@@ -116,7 +116,7 @@ struct SignInView: View {
                     if working == "test" { ProgressView() } else { Image(systemName: "person.crop.circle.badge.checkmark") }
                     Text("Test sign-in (simulator, dev only)")
                 }
-                .font(.text(14, .semibold))
+                .textFont(14, .semibold)
                 .foregroundStyle(Palette.ink2)
             }
             .buttonStyle(.plain)

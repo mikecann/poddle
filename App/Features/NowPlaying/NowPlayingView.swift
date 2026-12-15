@@ -18,7 +18,7 @@ struct NowPlayingView: View {
                 content(item)
             } else {
                 VStack(spacing: 12) {
-                    Text("Nothing playing").font(.rounded(22, .bold))
+                    Text("Nothing playing").roundedFont(22, .bold)
                     Button("Close") { dismiss() }.foregroundStyle(Palette.tomatoText)
                 }
                 .foregroundStyle(NP.fg)
@@ -30,6 +30,8 @@ struct NowPlayingView: View {
                 .animation(.spring(response: 0.35, dampingFraction: 0.85), value: app.undo.toast?.id)
         }
         .background { NowPlayingBackground() }
+        // One screen with no scrolling: grows only as far as the biggest standard text size.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .offset(y: dragY)
         .sheet(item: $app.nowPlayingSheet) { SheetHost(route: $0) }
         .presentationBackground(.clear)
@@ -99,9 +101,9 @@ struct NowPlayingView: View {
                 .accessibilityIdentifier("nowPlaying.close")
                 Spacer()
                 VStack(spacing: 1) {
-                    Text(title).font(.rounded(19, .heavy)).foregroundStyle(NP.fg)
+                    Text(title).roundedFont(19, .heavy).foregroundStyle(NP.fg)
                     Text(upNext.isEmpty ? "Last one" : "\(upNext.count) more · \(Format.duration(store.wallTime(upNext)))")
-                        .font(.text(13.5, .semibold)).foregroundStyle(NP.fg2)
+                        .textFont(13.5, .semibold).foregroundStyle(NP.fg2)
                 }
                 .contentTransition(.opacity)
                 .animation(.easeOut(duration: 0.15), value: app.nowPlayingPage)
@@ -234,10 +236,10 @@ private struct PlayerPage: View {
 
             HStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.episode.title).font(.rounded(24, .heavy)).tracking(-0.3).lineLimit(2)
+                    Text(item.episode.title).roundedFont(24, .heavy).tracking(-0.3).lineLimit(2)
                         .foregroundStyle(NP.fg)
                     Button { app.goToShow(item.podcast.id) } label: {
-                        Text(item.podcast.title).font(.text(17, .bold)).foregroundStyle(Palette.tomatoText)
+                        Text(item.podcast.title).textFont(17, .bold).foregroundStyle(Palette.tomatoText)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("nowPlaying.show")
@@ -262,7 +264,7 @@ private struct PlayerPage: View {
                     Text("Ch \(i + 1) of \(player.chapters.count)").foregroundStyle(NP.fg).fontWeight(.bold)
                     Text("· \(chapter.title)").foregroundStyle(NP.fg2).fontWeight(.medium).lineLimit(1)
                 }
-                .font(.text(13.5, .semibold))
+                .textFont(13.5, .semibold)
                 .padding(.leading, 12).padding(.trailing, 14)
                 .frame(height: 34)
                 .raised(Capsule(), fill: NP.util)
@@ -403,11 +405,11 @@ private struct Scrubber: View {
             }
             .frame(height: 44)
             HStack {
-                Text(Format.clock(position)).font(.rounded(13, .bold))
+                Text(Format.clock(position)).roundedFont(13, .bold)
                 Spacer()
-                Text(Format.timeLeft(max(0, duration - position), rate: player.rate)).font(.text(13.5, .bold)).foregroundStyle(NP.fg)
+                Text(Format.timeLeft(max(0, duration - position), rate: player.rate)).textFont(13.5, .bold).foregroundStyle(NP.fg)
                 Spacer()
-                Text(Format.remainingClock(max(0, duration - position))).font(.rounded(13, .bold))
+                Text(Format.remainingClock(max(0, duration - position))).roundedFont(13, .bold)
             }
             .monospacedDigit()
             .foregroundStyle(NP.fg2)
@@ -496,7 +498,7 @@ private struct UtilityRow: View {
             Button { withAnimation { app.nowPlayingPage = .settings } } label: {
                 VStack(spacing: 5) {
                     Text(Format.speed(resolved.speed.value))
-                        .font(.rounded(18, .heavy)).monospacedDigit().tracking(-0.3)
+                        .roundedFont(18, .heavy).monospacedDigit().tracking(-0.3)
                         .foregroundStyle(Palette.tomato)
                         .contentTransition(.numericText(value: resolved.speed.value))
                         .frame(width: 60, height: 50)
@@ -506,7 +508,7 @@ private struct UtilityRow: View {
                         Text(resolved.smartSpeed.value ? "\(Format.saved(player.smartSaved)) saved" : custom ? "This show" : "Default")
                             .lineLimit(1)
                     }
-                    .font(.text(11.5, .semibold))
+                    .textFont(11.5, .semibold)
                     .foregroundStyle(NP.fg2)
                 }
                 .frame(maxWidth: .infinity)
@@ -541,7 +543,7 @@ struct UtilityLabel: View {
                 Text(title).fontWeight(.bold).foregroundStyle(NP.fg)
                 Text(detail).lineLimit(1)
             }
-            .font(.text(11.5, .semibold))
+            .textFont(11.5, .semibold)
             .foregroundStyle(NP.fg2)
             .multilineTextAlignment(.center)
         }
@@ -581,7 +583,7 @@ private struct SleepMenu: View {
                         Text("Sleep").fontWeight(.bold).foregroundStyle(NP.fg)
                         Text(detail).foregroundStyle(NP.fg2)
                     }
-                    .font(.text(11.5, .semibold))
+                    .textFont(11.5, .semibold)
                 }
             }
             .frame(maxWidth: .infinity)

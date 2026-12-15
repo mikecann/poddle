@@ -34,7 +34,7 @@ struct QueueOrderSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Text("Queue order")
-                    .font(.rounded(22, .heavy))
+                    .roundedFont(22, .heavy)
                     .foregroundStyle(Palette.ink)
                 Spacer()
                 TextButton(title: "Done", bold: true, pill: true) { dismiss() }
@@ -94,7 +94,7 @@ struct QueueOrderSheet: View {
 
                     if priority.isEmpty {
                         Text("Tap + on any show below to put it first.")
-                            .font(.text(14, .semibold))
+                            .textFont(14, .semibold)
                             .foregroundStyle(Palette.ink2)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 16)
@@ -147,7 +147,7 @@ struct QueueOrderSheet: View {
                             confirmClear = true
                         } label: {
                             Text("Clear queue…")
-                                .font(.text(15, .bold))
+                                .textFont(15, .bold)
                                 .foregroundStyle(Palette.tomato)
                                 .padding(.horizontal, 20)
                                 .frame(height: 44)
@@ -184,7 +184,7 @@ struct QueueOrderSheet: View {
     private func manualBody(_ items: [EpisodeItem]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Drag episodes in Up Next to arrange them yourself.")
-                .font(.text(14, .semibold))
+                .textFont(14, .semibold)
                 .foregroundStyle(Palette.ink2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
@@ -205,7 +205,7 @@ struct QueueOrderSheet: View {
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(Palette.tomato)
                         Text("Sort once: Shortest first")
-                            .font(.text(15, .bold))
+                            .textFont(15, .bold)
                             .foregroundStyle(Palette.ink)
                         Spacer()
                     }
@@ -226,7 +226,7 @@ struct QueueOrderSheet: View {
     private func priorityRow(_ show: Podcast, index: Int, total: Int) -> some View {
         HStack(spacing: 10) {
             Text("\(index + 1)")
-                .font(.rounded(12.5, .heavy))
+                .roundedFont(12.5, .heavy)
                 .monospacedDigit()
                 .foregroundStyle(Palette.onTomato)
                 .frame(width: 24, height: 24)
@@ -237,12 +237,12 @@ struct QueueOrderSheet: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(show.title)
-                    .font(.text(15, .bold))
+                    .textFont(15, .bold)
                     .foregroundStyle(Palette.ink)
                     .lineLimit(1)
                 if !show.author.isEmpty {
                     Text(show.author)
-                        .font(.text(12.5, .semibold))
+                        .textFont(12.5, .semibold)
                         .foregroundStyle(Palette.ink2)
                         .lineLimit(1)
                 }
@@ -299,12 +299,12 @@ struct QueueOrderSheet: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(show.title)
-                    .font(.text(15, .bold))
+                    .textFont(15, .bold)
                     .foregroundStyle(Palette.ink)
                     .lineLimit(1)
                 if !show.author.isEmpty {
                     Text(show.author)
-                        .font(.text(12.5, .semibold))
+                        .textFont(12.5, .semibold)
                         .foregroundStyle(Palette.ink2)
                         .lineLimit(1)
                 }
@@ -339,7 +339,7 @@ struct QueueOrderSheet: View {
                 Image(systemName: "arrow.up.arrow.down")
                     .font(.system(size: 10.5, weight: .heavy))
             }
-            .font(.rounded(12, .heavy))
+            .roundedFont(12, .heavy)
             .foregroundStyle(isPriority ? Palette.tomato : Palette.ink)
             .padding(.horizontal, 11)
             .frame(height: 28)

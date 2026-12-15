@@ -130,8 +130,8 @@ extension Font {
         .system(size: size, weight: weight, design: .rounded)
     }
 
-    /// Everything else, also rounded so the whole app matches the chunky wordmark. Scales with
-    /// Dynamic Type from the given size.
+    /// Everything else, also rounded so the whole app matches the chunky wordmark. A fixed size:
+    /// views use `textFont`, which follows the text size setting.
     static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight, design: .rounded)
     }
@@ -149,6 +149,56 @@ extension Font {
 extension View {
     /// Small uppercase label: "PLAYBACK", "LISTENED".
     func capsLabel(_ size: CGFloat = 12, color: Color = Palette.ink2) -> some View {
-        font(.rounded(size, .bold)).tracking(size * 0.08).textCase(.uppercase).foregroundStyle(color)
+        roundedFont(size, .bold).tracking(size * 0.08).textCase(.uppercase).foregroundStyle(color)
+    }
+
+    /// `Font.text` that grows and shrinks with the text size setting (Dynamic Type), from `size`
+    /// at the default setting. Screens that can't grow cap it with `.dynamicTypeSize(...)`.
+    func textFont(_ size: CGFloat, _ weight: Font.Weight = .regular) -> some View {
+        modifier(ScaledFont(size: size, weight: weight, design: .rounded))
+    }
+
+    /// `Font.rounded`, following the text size setting like `textFont`.
+    func roundedFont(_ size: CGFloat, _ weight: Font.Weight = .bold) -> some View {
+        modifier(ScaledFont(size: size, weight: weight, design: .rounded))
+    }
+
+    /// `Font.mono`, following the text size setting like `textFont`.
+    func monoFont(_ size: CGFloat, _ weight: Font.Weight = .medium) -> some View {
+        modifier(ScaledFont(size: size, weight: weight, design: .monospaced))
+    }
+}
+
+/// A system font at `size` points on the default text size, scaled with the setting like the
+/// nearest text style, so small labels grow like captions and big numbers grow gently like titles.
+struct ScaledFont: ViewModifier {
+    let weight: Font.Weight
+    let design: Font.Design
+    @ScaledMetric private var size: CGFloat
+
+    init(size: CGFloat, weight: Font.Weight, design: Font.Design) {
+        self.weight = weight
+        self.design = design
+        _size = ScaledMetric(wrappedValue: size, relativeTo: Self.style(for: size))
+    }
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: size, weight: weight, design: design))
+    }
+
+    /// The text style whose default size is nearest at or above `size`.
+    static func style(for size: CGFloat) -> Font.TextStyle {
+        switch size {
+        case ..<12: .caption2
+        case ..<13: .caption
+        case ..<15: .footnote
+        case ..<16: .subheadline
+        case ..<17: .callout
+        case ..<20: .body
+        case ..<22: .title3
+        case ..<28: .title2
+        case ..<34: .title
+        default: .largeTitle
+        }
     }
 }

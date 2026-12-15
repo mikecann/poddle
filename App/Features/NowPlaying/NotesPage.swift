@@ -30,7 +30,7 @@ struct NotesPage: View {
                 sectionTitle("Show notes")
                 VStack(alignment: .leading, spacing: 12) {
                     if blocks.isEmpty {
-                        Text("No show notes for this one.").font(.text(15)).foregroundStyle(NP.fg2)
+                        Text("No show notes for this one.").textFont(15).foregroundStyle(NP.fg2)
                     }
                     ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                         blockView(block)
@@ -61,11 +61,11 @@ struct NotesPage: View {
         HStack(spacing: 12) {
             ArtworkView(podcast: item.podcast, size: 56, cornerRadius: 12)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.podcast.title).font(.rounded(11.5, .heavy)).tracking(0.8).textCase(.uppercase)
+                Text(item.podcast.title).roundedFont(11.5, .heavy).tracking(0.8).textCase(.uppercase)
                     .foregroundStyle(Palette.tomatoText).lineLimit(1)
-                Text(item.episode.title).font(.rounded(19, .heavy)).foregroundStyle(NP.fg).lineLimit(2)
+                Text(item.episode.title).roundedFont(19, .heavy).foregroundStyle(NP.fg).lineLimit(2)
                 Text("\(Format.relativeDate(item.episode.pubDate)) · \(Format.duration(item.duration))")
-                    .font(.text(12.5, .medium)).foregroundStyle(NP.fg2)
+                    .textFont(12.5, .medium).foregroundStyle(NP.fg2)
             }
             Spacer(minLength: 0)
         }
@@ -74,7 +74,7 @@ struct NotesPage: View {
     }
 
     private func sectionTitle(_ text: String) -> some View {
-        Text(text).font(.rounded(12, .heavy)).tracking(1.1).textCase(.uppercase).foregroundStyle(NP.fg2)
+        Text(text).roundedFont(12, .heavy).tracking(1.1).textCase(.uppercase).foregroundStyle(NP.fg2)
             .padding(.horizontal, 24).padding(.top, 22).padding(.bottom, 8)
     }
 
@@ -83,10 +83,10 @@ struct NotesPage: View {
         let played = (player.currentChapterIndex ?? -1) > i
         return Button { player.seek(toChapter: chapter); seeked += 1 } label: {
             HStack(spacing: 12) {
-                Text("\(i + 1)").font(.rounded(12, .heavy)).foregroundStyle(current ? Palette.onTomato : NP.fg2)
+                Text("\(i + 1)").roundedFont(12, .heavy).foregroundStyle(current ? Palette.onTomato : NP.fg2)
                     .frame(width: 26, height: 26)
                     .background(current ? Palette.chipOn : NP.wellBg.opacity(0.5), in: Circle())
-                Text(chapter.title).font(.text(15, current ? .semibold : .regular))
+                Text(chapter.title).textFont(15, current ? .semibold : .regular)
                     .foregroundStyle(played ? NP.fg3 : NP.fg)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
@@ -95,7 +95,7 @@ struct NotesPage: View {
                     Image(systemName: "waveform").symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
                         .foregroundStyle(Palette.tomato)
                 }
-                Text(Format.clock(chapter.start)).font(.rounded(12.5, .semibold)).monospacedDigit().foregroundStyle(NP.fg2)
+                Text(Format.clock(chapter.start)).roundedFont(12.5, .semibold).monospacedDigit().foregroundStyle(NP.fg2)
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             .contentShape(Rectangle())
@@ -108,16 +108,16 @@ struct NotesPage: View {
     @ViewBuilder private func blockView(_ block: ShowNotes.Block) -> some View {
         switch block {
         case let .paragraph(text):
-            Text(text).font(.text(15.5)).foregroundStyle(Palette.body).lineSpacing(3)
+            Text(text).textFont(15.5).foregroundStyle(Palette.body).lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
         case let .bullet(text):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("•").foregroundStyle(Palette.tomato)
                 Text(text).foregroundStyle(Palette.body).fixedSize(horizontal: false, vertical: true)
             }
-            .font(.text(15.5))
+            .textFont(15.5)
         case let .heading(text):
-            Text(text).font(.rounded(17, .bold)).foregroundStyle(NP.fg).padding(.top, 4)
+            Text(text).roundedFont(17, .bold).foregroundStyle(NP.fg).padding(.top, 4)
         }
     }
 }

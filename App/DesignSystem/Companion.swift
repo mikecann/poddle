@@ -392,7 +392,7 @@ struct TrotStrip: View {
             Companion(pose: .trot, motion: .trot, size: height, tappable: false)
                 .frame(height: height)
             if let message {
-                Text(message).font(.text(13, .semibold)).foregroundStyle(Palette.ink2)
+                Text(message).textFont(13, .semibold).foregroundStyle(Palette.ink2)
             }
         }
         .frame(maxWidth: .infinity)

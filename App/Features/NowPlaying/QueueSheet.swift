@@ -16,9 +16,9 @@ struct QueueSheet: View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Up Next").font(.rounded(22, .heavy)).foregroundStyle(Palette.ink)
+                    Text("Up Next").roundedFont(22, .heavy).foregroundStyle(Palette.ink)
                     Text(Format.queueSummary(count: upNext.count, wallSeconds: store.wallTime(upNext)))
-                        .font(.text(12.5, .medium)).foregroundStyle(Palette.ink2)
+                        .textFont(12.5, .medium).foregroundStyle(Palette.ink2)
                 }
                 Spacer()
                 TextButton(title: "Done", bold: true, pill: true) { dismiss() }
@@ -36,10 +36,10 @@ struct QueueSheet: View {
                     HStack(spacing: 12) {
                         ArtworkView(podcast: item.podcast, size: 46, cornerRadius: 12)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(item.episode.title).font(.text(15.5, .bold)).foregroundStyle(Palette.ink).lineLimit(1)
+                            Text(item.episode.title).textFont(15.5, .bold).foregroundStyle(Palette.ink).lineLimit(1)
                             HStack(spacing: 6) {
                                 if let rank { PriorityRankBadge(rank: rank) }
-                                Text(item.lengthLabel).font(.text(13, .semibold)).foregroundStyle(Palette.ink2)
+                                Text(item.lengthLabel).textFont(13, .semibold).foregroundStyle(Palette.ink2)
                             }
                         }
                         Spacer()

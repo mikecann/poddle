@@ -193,10 +193,10 @@ struct UpNextView: View {
         } else if !items.isEmpty {
             VStack(spacing: 3) {
                 Text("That's the lot.")
-                    .font(.text(13.5, .semibold)).foregroundStyle(Palette.ink3)
+                    .textFont(13.5, .semibold).foregroundStyle(Palette.ink3)
                 // How long the whole queue takes at each show's speed. The rows show real lengths.
                 Text(Format.queueSummary(count: items.count, wallSeconds: store.wallTime(items)))
-                    .font(.text(12.5, .semibold)).foregroundStyle(Palette.ink3)
+                    .textFont(12.5, .semibold).foregroundStyle(Palette.ink3)
                     .contentTransition(.numericText())
             }
             .frame(maxWidth: .infinity)

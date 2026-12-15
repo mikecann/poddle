@@ -37,7 +37,7 @@ struct EpisodeDetailView: View {
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("episode.show")
                             Text("\(Format.relativeDate(item.episode.pubDate)) · \(Format.duration(item.duration))")
-                                .font(.text(13, .medium)).foregroundStyle(Palette.ink2)
+                                .textFont(13, .medium).foregroundStyle(Palette.ink2)
                             HStack(spacing: 6) {
                                 DownloadGlyph(item: item)
                                 if item.isStarred { Image(systemName: "star.fill").foregroundStyle(Palette.mustard).font(.system(size: 12)) }
@@ -46,14 +46,14 @@ struct EpisodeDetailView: View {
                     }
                     .padding(.horizontal, 20).padding(.top, 6)
 
-                    Text(item.episode.title).font(.rounded(27, .heavy)).tracking(-0.4).foregroundStyle(Palette.ink)
+                    Text(item.episode.title).roundedFont(27, .heavy).tracking(-0.4).foregroundStyle(Palette.ink)
                         .accessibilityAddTraits(.isHeader)
                         .padding(.horizontal, 20).padding(.top, 16)
 
                     if item.isInProgress {
                         HStack(spacing: 8) {
                             ProgressBar(value: item.progress, width: 80)
-                            Text(item.lengthLabel).font(.text(13, .semibold)).foregroundStyle(Palette.ink)
+                            Text(item.lengthLabel).textFont(13, .semibold).foregroundStyle(Palette.ink)
                         }
                         .padding(.horizontal, 20).padding(.top, 8)
                     }
@@ -100,10 +100,10 @@ struct EpisodeDetailView: View {
                     }
                     .padding(.horizontal, 20).padding(.top, 16)
 
-                    Text("Show notes").font(.rounded(22, .heavy)).foregroundStyle(Palette.ink)
+                    Text("Show notes").roundedFont(22, .heavy).foregroundStyle(Palette.ink)
                         .padding(.horizontal, 20).padding(.top, 24)
                     Text((store.showNotes[episodeId] ?? item.episode.showNotesHTML).strippingHTML)
-                        .font(.text(15.5)).foregroundStyle(Palette.body).lineSpacing(2)
+                        .textFont(15.5).foregroundStyle(Palette.body).lineSpacing(2)
                         .textSelection(.enabled)
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)

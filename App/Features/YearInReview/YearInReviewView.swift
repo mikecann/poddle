@@ -29,7 +29,7 @@ struct YearInReviewView: View {
                 .accessibilityLabel("Close")
                 .accessibilityIdentifier("yearInReview.close")
                 Spacer()
-                Text("Your \(String(year))").font(.rounded(19, .heavy))
+                Text("Your \(String(year))").roundedFont(19, .heavy)
                 Spacer()
                 Menu {
                     Toggle("Include private shows", isOn: $includePrivate)
@@ -76,7 +76,7 @@ struct YearInReviewView: View {
                 HStack(spacing: 10) {
                     Button { copy() } label: {
                         Label(copied > 0 ? "Copied" : "Copy image", systemImage: copied > 0 ? "checkmark" : "doc.on.doc")
-                            .font(.text(17, .bold)).foregroundStyle(NP.fg)
+                            .textFont(17, .bold).foregroundStyle(NP.fg)
                             .frame(maxWidth: .infinity).frame(height: 52)
                             .raised(Capsule(), fill: NP.util)
                             .contentTransition(.symbolEffect(.replace))
@@ -90,7 +90,7 @@ struct YearInReviewView: View {
                         ShareLink(item: image, subject: Text("My \(String(year)) in podcasts"), message: Text(shareText(review)),
                                   preview: SharePreview("My \(String(year)) in podcasts", image: image)) {
                             Label("Share", systemImage: "square.and.arrow.up")
-                                .font(.text(17, .bold)).foregroundStyle(Palette.onTomato)
+                                .textFont(17, .bold).foregroundStyle(Palette.onTomato)
                                 .frame(maxWidth: .infinity).frame(height: 52)
                                 .background(Fills.tomato, in: Capsule())
                                 .floatShadow(7, y: 5, opacity: 0.25)
@@ -156,6 +156,8 @@ struct YearCard: View {
         }
         .frame(width: Self.size.width, height: Self.size.height)
         .clipped()
+        // A picture at a fixed size: the same whatever the text size setting.
+        .dynamicTypeSize(.large)
     }
 
     /// Top shows for the card. Private feeds stay off share cards unless you opt in.
@@ -185,9 +187,9 @@ private struct CardHeader: View {
                 Spacer()
                 Text(String(format: "No. %04d", review.serial))
             }
-            .font(.rounded(12, .heavy)).tracking(1.9).textCase(.uppercase).opacity(0.85)
+            .roundedFont(12, .heavy).tracking(1.9).textCase(.uppercase).opacity(0.85)
             Text("\(review.listenerName) listened for\n\(Text("\(Int((review.listenedSeconds / 3600).rounded())) hours.").foregroundStyle(accent))")
-                .font(.rounded(41, .heavy)).tracking(-1.2)
+                .roundedFont(41, .heavy).tracking(-1.2)
                 .lineSpacing(-6)
         }
         .foregroundStyle(ink)
@@ -202,10 +204,10 @@ private struct CardFooter: View {
         HStack {
             HStack(spacing: 7) {
                 AppMark(size: 22)
-                Text("Poddle").font(.rounded(17, .heavy))
+                Text("Poddle").roundedFont(17, .heavy)
             }
             Spacer()
-            Text("\(Int((review.savedSeconds / 3600).rounded())) hours back. Not bad.").font(.rounded(13, .bold)).tracking(0.5)
+            Text("\(Int((review.savedSeconds / 3600).rounded())) hours back. Not bad.").roundedFont(13, .bold).tracking(0.5)
         }
         .foregroundStyle(ink)
         .padding(.horizontal, 26).padding(.bottom, 22)
@@ -258,7 +260,7 @@ private struct ReceiptCard: View {
     private var receipt: some View {
         VStack(spacing: 0) {
             VStack(spacing: 2) {
-                Text("PODDLE").font(.rounded(18, .heavy)).tracking(4.3)
+                Text("PODDLE").roundedFont(18, .heavy).tracking(4.3)
                 Text("LISTENING RECEIPT · \(String(review.year))").foregroundStyle(muted)
             }
             dash
@@ -270,7 +272,7 @@ private struct ReceiptCard: View {
                 line(others, Format.hours(shows.otherSeconds)).foregroundStyle(muted)
             }
             dash
-            line("TOTAL LISTENED", Format.hours(review.listenedSeconds)).font(.mono(14, .heavy))
+            line("TOTAL LISTENED", Format.hours(review.listenedSeconds)).monoFont(14, .heavy)
             line("SAVED BY SPEED", "−" + Format.hours(review.savedBySpeedSeconds)).foregroundStyle(Color(hex: 0xB9411F))
             line("SAVED BY POODLE TRIM", "−" + Format.hours(review.savedBySmartSpeedSeconds)).foregroundStyle(Color(hex: 0xB9411F))
             dash
@@ -280,10 +282,10 @@ private struct ReceiptCard: View {
             Barcode().frame(height: 34).padding(.horizontal, 7).padding(.top, 10).padding(.bottom, 5)
             Text("THANKS FOR LISTENING · COME AGAIN").foregroundStyle(muted)
             if review.includesEstimates {
-                Text("INCLUDES ESTIMATED OVERCAST HISTORY").font(.mono(9)).foregroundStyle(muted).padding(.top, 2)
+                Text("INCLUDES ESTIMATED OVERCAST HISTORY").monoFont(9).foregroundStyle(muted).padding(.top, 2)
             }
         }
-        .font(.mono(12, .medium))
+        .monoFont(12, .medium)
         .foregroundStyle(ink)
         .lineLimit(1)
         .padding(.horizontal, 17).padding(.top, 17).padding(.bottom, 14)
@@ -337,9 +339,9 @@ private struct TicketCard: View {
                 CardHeader(review: review, accent: Color(hex: 0xF2C14E))
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        Text("ADMIT ONE").font(.rounded(12, .heavy)).tracking(2)
+                        Text("ADMIT ONE").roundedFont(12, .heavy).tracking(2)
                         Spacer()
-                        Text("SEASON \(String(review.year))").font(.rounded(12, .heavy)).tracking(2)
+                        Text("SEASON \(String(review.year))").roundedFont(12, .heavy).tracking(2)
                     }
                     .foregroundStyle(Color(hex: 0x7E5410))
                     HStack(spacing: 0) {
@@ -348,12 +350,12 @@ private struct TicketCard: View {
                         stat("\(review.longestStreakDays)", "day streak")
                     }
                     .padding(.vertical, 14)
-                    Text("HEADLINERS").font(.rounded(11, .heavy)).tracking(1.6).foregroundStyle(Color(hex: 0x7E5410))
+                    Text("HEADLINERS").roundedFont(11, .heavy).tracking(1.6).foregroundStyle(Color(hex: 0x7E5410))
                     ForEach(Array(shows.top.prefix(3).enumerated()), id: \.offset) { i, s in
                         HStack {
-                            Text("\(i + 1). \(s.title)").font(.rounded(16, .bold)).lineLimit(1)
+                            Text("\(i + 1). \(s.title)").roundedFont(16, .bold).lineLimit(1)
                             Spacer()
-                            Text(Format.hours(s.seconds)).font(.rounded(15, .heavy)).monospacedDigit()
+                            Text(Format.hours(s.seconds)).roundedFont(15, .heavy).monospacedDigit()
                         }
                         .padding(.top, 6)
                     }
@@ -372,8 +374,8 @@ private struct TicketCard: View {
 
     private func stat(_ value: String, _ label: String) -> some View {
         VStack(spacing: 0) {
-            Text(value).font(.rounded(26, .heavy)).monospacedDigit()
-            Text(label).font(.text(11, .semibold)).opacity(0.75)
+            Text(value).roundedFont(26, .heavy).monospacedDigit()
+            Text(label).textFont(11, .semibold).opacity(0.75)
         }
         .frame(maxWidth: .infinity)
     }
@@ -391,7 +393,7 @@ private struct CassetteCard: View {
                 CardHeader(review: review, accent: Color(hex: 0xE5623B))
                 VStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("SIDE A · \(String(review.year))").font(.rounded(11, .heavy)).tracking(1.5).foregroundStyle(Color(hex: 0xB9411F))
+                        Text("SIDE A · \(String(review.year))").roundedFont(11, .heavy).tracking(1.5).foregroundStyle(Color(hex: 0xB9411F))
                         ForEach(shows.top.prefix(3)) { s in
                             Text(s.title).font(.system(size: 15, weight: .semibold, design: .serif)).italic().lineLimit(1)
                         }
@@ -405,7 +407,7 @@ private struct CassetteCard: View {
                         .frame(maxWidth: .infinity)
                         .background(Color(hex: 0x15100D), in: RoundedRectangle(cornerRadius: 10))
                     Text("\(Format.hours(review.listenedSeconds)) · \(Format.speed(review.usualSpeed)) · \(review.longestStreakDays) DAY STREAK")
-                        .font(.mono(11, .bold)).foregroundStyle(Color(hex: 0xF4EADB, alpha: 0.7))
+                        .monoFont(11, .bold).foregroundStyle(Color(hex: 0xF4EADB, alpha: 0.7))
                 }
                 .padding(16)
                 .background(RoundedRectangle(cornerRadius: 16).fill(LinearGradient(colors: [Color(hex: 0xE5623B), Color(hex: 0xB9411F)], startPoint: .top, endPoint: .bottom)))

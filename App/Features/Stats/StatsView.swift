@@ -27,7 +27,7 @@ struct StatsView: View {
                         }
                     } label: {
                         HStack(spacing: 6) {
-                            Text(String(year)).font(.rounded(16, .heavy)).monospacedDigit()
+                            Text(String(year)).roundedFont(16, .heavy).monospacedDigit()
                             Image(systemName: "chevron.down").font(.system(size: 12, weight: .heavy))
                         }
                         .foregroundStyle(Palette.tomato)
@@ -56,6 +56,8 @@ struct StatsView: View {
         .sheet(isPresented: $showAllShows) {
             if let stats = store.stats { AllShowsSheet(stats: stats) }
         }
+        // A grid of side-by-side tiles: grows only as far as the biggest standard text size.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     @ViewBuilder private func content(_ s: StatsSummary) -> some View {
@@ -69,7 +71,7 @@ struct StatsView: View {
                 Text("Listened").capsLabel(11)
                 bigNumber(Int((s.listenedSeconds / 3600).rounded()), unit: "h")
                 Text("About \(Int(s.listenedSeconds / 86_400)) days of ears, \(year == Calendar.current.component(.year, from: .now) ? "this year" : "in \(String(year))")")
-                    .font(.text(12.5, .medium)).foregroundStyle(Palette.ink2)
+                    .textFont(12.5, .medium).foregroundStyle(Palette.ink2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             tile {
@@ -100,7 +102,7 @@ struct StatsView: View {
 
         if let before = s.estimatedBefore {
             Text("Includes estimated history from Overcast before \(Format.monthYear(before)).")
-                .font(.text(12.5, .medium)).foregroundStyle(Palette.ink3)
+                .textFont(12.5, .medium).foregroundStyle(Palette.ink3)
                 .padding(.horizontal, 32).padding(.top, 12)
         }
     }
@@ -112,14 +114,14 @@ struct StatsView: View {
                 .padding(.leading, 12)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Freshly printed").font(.rounded(11, .heavy)).tracking(1.3).textCase(.uppercase).opacity(0.85)
-                Text("Your \(String(year)) in review").font(.rounded(19, .heavy)).tracking(-0.19)
+                Text("Freshly printed").roundedFont(11, .heavy).tracking(1.3).textCase(.uppercase).opacity(0.85)
+                Text("Your \(String(year)) in review").roundedFont(19, .heavy).tracking(-0.19)
             }
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             VStack(spacing: 2) {
                 Image(systemName: "gift").font(.system(size: 19, weight: .semibold))
-                Text("Open").font(.rounded(13, .heavy))
+                Text("Open").roundedFont(13, .heavy)
             }
             .frame(width: 84)
             .frame(maxHeight: .infinity)
@@ -146,8 +148,8 @@ struct StatsView: View {
 
     private func bigNumber(_ n: Int, unit: String) -> some View {
         HStack(alignment: .lastTextBaseline, spacing: 2) {
-            Text("\(n)").font(.rounded(34, .heavy)).tracking(-1).monospacedDigit().contentTransition(.numericText(value: Double(n)))
-            Text(unit).font(.rounded(18, .bold)).foregroundStyle(Palette.ink2)
+            Text("\(n)").roundedFont(34, .heavy).tracking(-1).monospacedDigit().contentTransition(.numericText(value: Double(n)))
+            Text(unit).roundedFont(18, .bold).foregroundStyle(Palette.ink2)
         }
         .foregroundStyle(Palette.ink)
         .padding(.top, 2)
@@ -158,7 +160,7 @@ struct StatsView: View {
             RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 7, height: 7).padding(.top, 4)
             VStack(alignment: .leading, spacing: 0) { Text(name); Text(value) }
         }
-        .font(.text(11, .semibold)).foregroundStyle(Palette.ink2)
+        .textFont(11, .semibold).foregroundStyle(Palette.ink2)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -169,9 +171,9 @@ struct StatsView: View {
                 .background(Palette.blush, in: Circle())
             VStack(alignment: .leading, spacing: 1) {
                 Text(s.currentStreakDays > 0 ? "\(s.currentStreakDays)-day streak" : "Best streak: \(s.bestStreakDays) days")
-                    .font(.rounded(16, .heavy)).foregroundStyle(Palette.ink)
+                    .roundedFont(16, .heavy).foregroundStyle(Palette.ink)
                 Text(s.isBestStreak && s.currentStreakDays > 0 ? "Your best ever. Previous was \(s.previousBestStreakDays)." : "At least 10 minutes a day keeps it going.")
-                    .font(.text(12, .medium)).foregroundStyle(Palette.ink2)
+                    .textFont(12, .medium).foregroundStyle(Palette.ink2)
             }
             Spacer(minLength: 4)
             HStack(spacing: 3) {
@@ -208,9 +210,9 @@ struct StatsView: View {
         }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("When you listen").font(.rounded(16, .heavy)).foregroundStyle(Palette.ink)
+                Text("When you listen").roundedFont(16, .heavy).foregroundStyle(Palette.ink)
                 Spacer()
-                Text("Peak: \(s.peakLabel)").font(.text(12, .medium)).foregroundStyle(Palette.ink2)
+                Text("Peak: \(s.peakLabel)").textFont(12, .medium).foregroundStyle(Palette.ink2)
             }
             Chart(cells) { c in
                 RectangleMark(
@@ -226,7 +228,7 @@ struct StatsView: View {
                 AxisMarks(position: .leading, values: Array(0..<7).map { Double($0) + 0.5 }) { v in
                     AxisValueLabel {
                         if let d = v.as(Double.self) {
-                            Text(Self.dayLetters[6 - min(6, Int(d))]).font(.rounded(8.5, .bold)).foregroundStyle(Palette.ink3)
+                            Text(Self.dayLetters[6 - min(6, Int(d))]).roundedFont(8.5, .bold).foregroundStyle(Palette.ink3)
                         }
                     }
                 }
@@ -240,7 +242,7 @@ struct StatsView: View {
                     if l != "11p" { Spacer() }
                 }
             }
-            .font(.rounded(9, .semibold)).foregroundStyle(Palette.ink3)
+            .roundedFont(9, .semibold).foregroundStyle(Palette.ink3)
             .padding(.leading, 20).padding(.top, -4)
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
@@ -251,10 +253,10 @@ struct StatsView: View {
         let maxSeconds = s.topShows.first?.seconds ?? 1
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Top shows").font(.rounded(16, .heavy)).foregroundStyle(Palette.ink)
+                Text("Top shows").roundedFont(16, .heavy).foregroundStyle(Palette.ink)
                 Spacer()
                 Button("See all \(s.showCount)") { showAllShows = true }
-                    .font(.text(13.5, .bold)).foregroundStyle(Palette.tomato)
+                    .textFont(13.5, .bold).foregroundStyle(Palette.tomato)
                     .accessibilityIdentifier("stats.seeAll")
             }
             .padding(.bottom, 6)
@@ -275,13 +277,13 @@ struct TopShowRow: View {
     var fraction: Double
     var body: some View {
         HStack(spacing: 10) {
-            Text("\(rank)").font(.rounded(13, .heavy)).foregroundStyle(Palette.ink3).frame(width: 14)
+            Text("\(rank)").roundedFont(13, .heavy).foregroundStyle(Palette.ink3).frame(width: 14)
             ArtworkView(title: show.title, size: 32, cornerRadius: 8)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(show.title).font(.text(14, .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
+                    Text(show.title).textFont(14, .semibold).foregroundStyle(Palette.ink).lineLimit(1)
                     Spacer()
-                    Text(Format.hours(show.seconds)).font(.rounded(13, .bold)).monospacedDigit().foregroundStyle(Palette.ink2)
+                    Text(Format.hours(show.seconds)).roundedFont(13, .bold).monospacedDigit().foregroundStyle(Palette.ink2)
                 }
                 ProgressBar(value: fraction, width: nil, height: 5)
             }
@@ -296,7 +298,7 @@ private struct AllShowsSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Top shows").font(.rounded(22, .heavy)).foregroundStyle(Palette.ink)
+                Text("Top shows").roundedFont(22, .heavy).foregroundStyle(Palette.ink)
                 Spacer()
                 TextButton(title: "Done", bold: true, pill: true) { dismiss() }
             }
@@ -307,7 +309,7 @@ private struct AllShowsSheet: View {
                         TopShowRow(rank: i + 1, show: show, fraction: show.seconds / (stats.topShows.first?.seconds ?? 1))
                     }
                     Text("Plus \(stats.showCount - stats.topShows.count) more you dipped into.")
-                        .font(.text(13)).foregroundStyle(Palette.ink3).padding(.top, 14)
+                        .textFont(13).foregroundStyle(Palette.ink3).padding(.top, 14)
                 }
                 .padding(.horizontal, 20)
             }

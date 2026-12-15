@@ -40,7 +40,8 @@ struct DiscoverView: View {
                     .frame(height: 52)
                 LargeTitle(title: "Discover").padding(.top, 2)
                 searchBar.padding(.top, 12)
-                urlCard.padding(.top, 14)
+                // Icon, words and Paste side by side: stops at the biggest standard text size.
+                urlCard.padding(.top, 14).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 results
             }
         }
@@ -68,7 +69,7 @@ struct DiscoverView: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .bold)).foregroundStyle(Palette.ink2)
                 TextField("Shows, people, topics", text: $query)
-                    .font(.text(17, .medium))
+                    .textFont(17, .medium)
                     .foregroundStyle(Palette.ink)
                     .tint(Palette.tomato)
                     .focused($focused)
@@ -89,7 +90,7 @@ struct DiscoverView: View {
             .well(Capsule())
             if focused || !query.isEmpty {
                 Button("Cancel") { query = ""; focused = false }
-                    .font(.text(17, .bold)).foregroundStyle(Palette.tomato)
+                    .textFont(17, .bold).foregroundStyle(Palette.tomato)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
                     .accessibilityIdentifier("discover.cancel")
             }
@@ -153,7 +154,8 @@ struct DiscoverView: View {
             }
             LazyVStack(spacing: 8) {
                 ForEach(order.apply(response.results)) { r in
-                    resultRow(r)
+                    // One-line rows with a Follow button: stop at the biggest standard text size.
+                    resultRow(r).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                         .cloudCard()
                         .padding(.horizontal, 12)
                         // A container, so the Follow button keeps its own identifier.
@@ -188,7 +190,7 @@ struct DiscoverView: View {
                     .frame(maxWidth: .infinity).padding(.top, 20)
             }
             VStack(alignment: .leading, spacing: 12) {
-                Text("Try").font(.rounded(22, .heavy)).foregroundStyle(Palette.ink)
+                Text("Try").roundedFont(22, .heavy).foregroundStyle(Palette.ink)
                 FlowChips(items: ["ai", "web dev", "history", "apple", "design", "comedy", "security", "business"]) { query = $0 }
             }
             .padding(.horizontal, 20).padding(.top, 24)
@@ -197,17 +199,19 @@ struct DiscoverView: View {
 
     private func sectionHeader(_ title: String, count: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(title).font(.rounded(22, .heavy)).foregroundStyle(Palette.ink)
+            Text(title).roundedFont(22, .heavy).foregroundStyle(Palette.ink)
             Spacer()
-            Text(count).font(.text(13.5, .semibold)).foregroundStyle(Palette.ink2)
+            Text(count).textFont(13.5, .semibold).foregroundStyle(Palette.ink2)
         }
         .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 4)
+        // Title and count side by side: stops at the biggest standard text size.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     /// The shows' header, with the order menu in place of a plain count.
     private func showsHeader(count: Int) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text("Apple Podcasts").font(.rounded(22, .heavy)).foregroundStyle(Palette.ink)
+            Text("Apple Podcasts").roundedFont(22, .heavy).foregroundStyle(Palette.ink)
             Spacer()
             Menu {
                 Picker("Order", selection: $order.animation(.snappy)) {
@@ -218,11 +222,12 @@ struct DiscoverView: View {
                     Text("\(count) · \(order.label)")
                     Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .bold))
                 }
-                .font(.text(13.5, .semibold)).foregroundStyle(Palette.ink2)
+                .textFont(13.5, .semibold).foregroundStyle(Palette.ink2)
             }
             .accessibilityIdentifier("discover.order")
         }
         .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 4)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private func episodeRow(_ e: EpisodeSearchResult) -> some View {
@@ -230,8 +235,8 @@ struct DiscoverView: View {
         return HStack(spacing: 12) {
             ArtworkView(title: e.showTitle, artworkURL: e.artworkURL, size: 48, cornerRadius: 10)
             VStack(alignment: .leading, spacing: 2) {
-                Text(e.title).font(.text(15.5, .bold)).foregroundStyle(Palette.ink).lineLimit(2)
-                Text(details.joined(separator: " · ")).font(.text(13)).foregroundStyle(Palette.ink2).lineLimit(1)
+                Text(e.title).textFont(15.5, .bold).foregroundStyle(Palette.ink).lineLimit(2)
+                Text(details.joined(separator: " · ")).textFont(13).foregroundStyle(Palette.ink2).lineLimit(1)
             }
             Spacer(minLength: 4)
             if opening == e.id {
@@ -267,13 +272,13 @@ struct DiscoverView: View {
         return HStack(spacing: 12) {
             ArtworkView(title: r.title, artworkURL: r.artworkURL, size: 56, cornerRadius: 12)
             VStack(alignment: .leading, spacing: 1) {
-                Text(r.title).font(.text(16, .bold)).foregroundStyle(Palette.ink).lineLimit(1)
-                Text(r.author).font(.text(13)).foregroundStyle(Palette.ink2).lineLimit(1)
+                Text(r.title).textFont(16, .bold).foregroundStyle(Palette.ink).lineLimit(1)
+                Text(r.author).textFont(13).foregroundStyle(Palette.ink2).lineLimit(1)
                 // How fresh the show is, which tells apart shows with the same name.
                 let freshness = [r.latestEpisodeAt.map { Format.episodeAge($0) },
                                  r.episodeCount.map { $0 == 1 ? "1 episode" : "\($0) episodes" }].compactMap { $0 }
                 if !freshness.isEmpty {
-                    Text(freshness.joined(separator: " · ")).font(.text(12.5)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    Text(freshness.joined(separator: " · ")).textFont(12.5).foregroundStyle(Palette.ink3).lineLimit(1)
                 }
             }
             Spacer(minLength: 4)
@@ -290,13 +295,15 @@ struct DiscoverView: View {
                     Image(systemName: following ? "checkmark" : "plus").font(.system(size: 13, weight: .heavy))
                     Text(following ? "Following" : "Follow")
                 }
-                .font(.rounded(14, .heavy))
+                .roundedFont(14, .heavy)
                 .foregroundStyle(following ? Palette.fern : Palette.onTomato)
                 .padding(.horizontal, 14).frame(height: 36)
                 .background { if following { Capsule().fill(Palette.fern.opacity(0.12)) } else { Color.clear.raised(Capsule(), fill: Palette.chipOn) } }
                 .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(.pressable)
+            // Its whole label, always: the show's name gives way instead.
+            .fixedSize()
             .accessibilityIdentifier("discover.follow.\(r.id)")
         }
         .padding(.leading, 12).padding(.trailing, 12).padding(.vertical, 10)
@@ -313,17 +320,17 @@ struct DiscoverView: View {
                     .frame(width: 44, height: 44)
                     .background(Palette.chipOn, in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Add by URL").font(.text(16, .bold)).foregroundStyle(Palette.ink)
+                    Text("Add by URL").textFont(16, .bold).foregroundStyle(Palette.ink)
                     switch clipboard {
                     case let .link(url):
-                        Text("Found on your clipboard:").font(.text(12.5)).foregroundStyle(Palette.ink2)
-                        Text(displayURL(url)).font(.mono(12)).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.tail)
+                        Text("Found on your clipboard:").textFont(12.5).foregroundStyle(Palette.ink2)
+                        Text(displayURL(url)).monoFont(12).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.tail)
                             .padding(.horizontal, 4).padding(.vertical, 1)
                             .background(Palette.wash, in: RoundedRectangle(cornerRadius: 4))
                     case .hasLink:
-                        Text("There's a link on your clipboard").font(.text(12.5)).foregroundStyle(Palette.ink2)
+                        Text("There's a link on your clipboard").textFont(12.5).foregroundStyle(Palette.ink2)
                     case .none:
-                        Text("RSS, Apple Podcasts or Overcast links. Private feeds too.").font(.text(12.5)).foregroundStyle(Palette.ink2)
+                        Text("RSS, Apple Podcasts or Overcast links. Private feeds too.").textFont(12.5).foregroundStyle(Palette.ink2)
                     }
                 }
                 Spacer(minLength: 4)
@@ -341,7 +348,7 @@ struct DiscoverView: View {
             if showManual {
                 HStack(spacing: 8) {
                     TextField("https://…", text: $manualURL)
-                        .font(.mono(13))
+                        .monoFont(13)
                         #if os(iOS)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
@@ -443,7 +450,7 @@ struct DiscoverView: View {
 
     @ViewBuilder private var toastView: some View {
         if let toast {
-            Text(toast).font(.text(14.5, .bold)).foregroundStyle(Palette.inverseInk)
+            Text(toast).textFont(14.5, .bold).foregroundStyle(Palette.inverseInk)
                 .padding(.horizontal, 18).padding(.vertical, 11)
                 .background(Palette.inverse, in: Capsule())
                 .floatShadow(8, y: 4, opacity: 0.25)

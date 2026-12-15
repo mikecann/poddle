@@ -28,7 +28,7 @@ struct PlaybackSettingsPage: View {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "tuningfork").font(.system(size: 14)).foregroundStyle(NP.fg3)
                     Text("Pitch is corrected at every speed, so nobody sounds like a chipmunk. Not even at 3×.")
-                        .font(.text(12.5)).foregroundStyle(NP.fg2)
+                        .textFont(12.5).foregroundStyle(NP.fg2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 32).padding(.top, 16).padding(.bottom, 40)
@@ -44,13 +44,13 @@ struct PlaybackSettingsPage: View {
         HStack(spacing: 12) {
             if let p = store.podcast(podcastId) { ArtworkView(podcast: p, size: 40, cornerRadius: 9) }
             VStack(alignment: .leading, spacing: 2) {
-                Text("Customize for \(showName)").font(.text(15.5, .semibold)).foregroundStyle(NP.fg).lineLimit(2)
+                Text("Customize for \(showName)").textFont(15.5, .semibold).foregroundStyle(NP.fg).lineLimit(2)
                 HStack(spacing: 4) {
                     if custom { PinGlyph().frame(width: 11, height: 11) } else { Image(systemName: "globe").font(.system(size: 10, weight: .bold)) }
                     Text(custom ? "Just this show, not your defaults" : "Changing your defaults for all podcasts")
                         .lineLimit(2)
                 }
-                .font(.text(12.5, .medium))
+                .textFont(12.5, .medium)
                 .foregroundStyle(custom ? Palette.goldInk : NP.fg2)
             }
             Spacer(minLength: 4)
@@ -85,15 +85,15 @@ struct PlaybackSettingsPage: View {
         return VStack(spacing: 0) {
             HStack(alignment: .lastTextBaseline, spacing: 2) {
                 Text(Format.speedPrecise(value))
-                    .font(.rounded(50, .heavy)).tracking(-1.5).monospacedDigit()
+                    .roundedFont(50, .heavy).tracking(-1.5).monospacedDigit()
                     .contentTransition(.numericText(value: value))
-                Text("×").font(.rounded(28, .bold)).foregroundStyle(NP.fg2)
+                Text("×").roundedFont(28, .bold).foregroundStyle(NP.fg2)
             }
             .foregroundStyle(NP.fg)
             .animation(.snappy(duration: 0.15), value: value)
             .padding(.top, 14)
             Text(custom ? "Your default is \(Format.speedPrecise(store.global.speed))×" : "For every show without its own speed")
-                .font(.text(13, .medium)).foregroundStyle(NP.fg2)
+                .textFont(13, .medium).foregroundStyle(NP.fg2)
 
             ZStack {
                 SpeedDial(
@@ -126,7 +126,7 @@ struct PlaybackSettingsPage: View {
             }
             .frame(width: 50, height: 50)
             .raised(Circle(), fill: NP.util)
-            Text("0.05×").font(.rounded(11.5, .bold)).foregroundStyle(NP.fg2)
+            Text("0.05×").roundedFont(11.5, .bold).foregroundStyle(NP.fg2)
         }
         .offset(y: 16)
     }
@@ -137,7 +137,7 @@ struct PlaybackSettingsPage: View {
                 let on = abs(p - value) < 0.001
                 Button { store.setPlaybackSpeed(p, podcastId: podcastId) } label: {
                     Text(Format.speedNumber(p))
-                        .font(.rounded(14, .bold)).monospacedDigit()
+                        .roundedFont(14, .bold).monospacedDigit()
                         .foregroundStyle(on ? Palette.chipOnText : NP.fg)
                         .padding(.horizontal, 8)
                         .frame(minWidth: 44, minHeight: 36)
@@ -176,7 +176,7 @@ struct PlaybackSettingsPage: View {
 
     private var method: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Speed-up method").font(.rounded(12, .heavy)).tracking(1.1).textCase(.uppercase).foregroundStyle(NP.fg2)
+            Text("Speed-up method").roundedFont(12, .heavy).tracking(1.1).textCase(.uppercase).foregroundStyle(NP.fg2)
                 .padding(.horizontal, 32)
             PoddleSegmented(
                 options: TimePitchAlgorithm.allCases.map { ($0, $0.label) },
@@ -208,8 +208,8 @@ struct PlaybackSettingsPage: View {
                 .frame(width: 32, height: 32)
                 .background(tint, in: Circle())
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.text(16, .medium)).foregroundStyle(Palette.ink)
-                Text(subtitle).font(.text(13)).foregroundStyle(Palette.ink2)
+                Text(title).textFont(16, .medium).foregroundStyle(Palette.ink)
+                Text(subtitle).textFont(13).foregroundStyle(Palette.ink2)
             }
         }
     }

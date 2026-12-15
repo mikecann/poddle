@@ -24,7 +24,7 @@ struct ReviewCard: View {
                     .overlay(Circle().stroke(Palette.line, lineWidth: 1))
                     .accessibilityHidden(true)
                 Text("Hi, I'm Mike. I make Poddle on my own. A quick review really helps.")
-                    .font(.text(17, .bold)).tracking(-0.1)
+                    .textFont(17, .bold).tracking(-0.1)
                     .foregroundStyle(Palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -36,7 +36,7 @@ struct ReviewCard: View {
                     openURL(ReviewPrompt.writeReviewURL)
                 } label: {
                     Text("Write a review")
-                        .font(.text(15, .bold)).foregroundStyle(Palette.onTomato)
+                        .textFont(15, .bold).foregroundStyle(Palette.onTomato)
                         .frame(maxWidth: .infinity).frame(height: 42)
                         .background(Capsule().fill(Fills.tomato))
                 }
@@ -48,7 +48,7 @@ struct ReviewCard: View {
                     Self.presentFeedback(isMock: app.isMock)
                 } label: {
                     Text("Send feedback")
-                        .font(.text(15, .bold)).foregroundStyle(Palette.ink)
+                        .textFont(15, .bold).foregroundStyle(Palette.ink)
                         .frame(maxWidth: .infinity).frame(height: 42)
                         .background(Capsule().fill(Palette.apricot))
                 }

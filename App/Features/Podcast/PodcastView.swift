@@ -50,15 +50,18 @@ struct PodcastView: View {
                     .accessibilityLabel("More")
                     .accessibilityIdentifier("podcast.more")
                 }
+                // The artwork header, buttons and "Episodes" row are side by side, so they grow only
+                // as far as the biggest standard text size; the description and episodes keep going.
                 header(podcast)
                     .contextMenu { headerMenu(podcast) }
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 Text(podcast.description)
-                    .font(.text(15)).foregroundStyle(Palette.body)
+                    .textFont(15).foregroundStyle(Palette.body)
                     .lineLimit(expanded ? nil : 3)
                     .overlay(alignment: .bottomTrailing) {
                         if !expanded {
                             Button("More") { withAnimation { expanded = true } }
-                                .font(.text(15, .bold)).foregroundStyle(Palette.tomato)
+                                .textFont(15, .bold).foregroundStyle(Palette.tomato)
                                 .accessibilityIdentifier("podcast.descriptionMore")
                                 .padding(.leading, 44)
                                 .background(LinearGradient(colors: [Palette.paper.opacity(0), Palette.paper, Palette.paper], startPoint: .leading, endPoint: .trailing))
@@ -66,8 +69,9 @@ struct PodcastView: View {
                     }
                     .padding(.horizontal, 20).padding(.top, 14)
                 buttons(podcast).padding(.top, 14)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 HStack {
-                    Text("Episodes").font(.rounded(22, .heavy)).foregroundStyle(Palette.ink)
+                    Text("Episodes").roundedFont(22, .heavy).foregroundStyle(Palette.ink)
                     Spacer()
                     Menu {
                         Picker("Order", selection: Binding(get: { order.value }, set: { v in store.updateSettings(podcastId) { $0.episodeOrder = v } })) {
@@ -78,7 +82,7 @@ struct PodcastView: View {
                             Text(order.value.label)
                             Image(systemName: "chevron.up.chevron.down").font(.system(size: 12, weight: .bold))
                         }
-                        .font(.text(14, .bold)).foregroundStyle(Palette.tomato)
+                        .textFont(14, .bold).foregroundStyle(Palette.tomato)
                         .padding(.horizontal, 12).frame(height: 34)
                         .raised(Capsule())
                     }
@@ -86,6 +90,7 @@ struct PodcastView: View {
                     .accessibilityIdentifier("podcast.order")
                 }
                 .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 4)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
             .plainListRow()
 
@@ -137,10 +142,10 @@ struct PodcastView: View {
                 .background { CloudShape(cornerRadius: 28, scallop: 30, depth: 2.5).fill(Palette.cardEdge).offset(y: 4) }
                 .floatShadow(10, y: 8, opacity: 0.2)
             VStack(alignment: .leading, spacing: 2) {
-                Text(podcast.title).font(.rounded(30, .heavy)).tracking(-0.5).foregroundStyle(Palette.ink)
+                Text(podcast.title).roundedFont(30, .heavy).tracking(-0.5).foregroundStyle(Palette.ink)
                     .accessibilityAddTraits(.isHeader)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                Text(podcast.author).font(.text(14, .medium)).foregroundStyle(Palette.ink2).lineLimit(2)
+                Text(podcast.author).textFont(14, .medium).foregroundStyle(Palette.ink2).lineLimit(2)
                 HStack(spacing: 6) {
                     if podcast.isPrivate { PrivateBadge() }
                     if let c = podcast.category { Tag(text: c) }
@@ -180,7 +185,7 @@ struct PodcastView: View {
                         .foregroundStyle(podcast.subscribed ? Palette.fern : Palette.tomato)
                     Text(podcast.subscribed ? "Following" : "Follow")
                 }
-                .font(.text(15, .bold)).foregroundStyle(Palette.ink)
+                .textFont(15, .bold).foregroundStyle(Palette.ink)
                 .padding(.horizontal, 16).frame(height: 40)
                 .raised(Capsule())
             }
@@ -193,8 +198,8 @@ struct PodcastView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "slider.horizontal.3").font(.system(size: 15, weight: .semibold))
                     HStack(spacing: 0) {
-                        Text("Settings").font(.text(15, .semibold)).foregroundStyle(Palette.ink)
-                        Text(" · \(settingsSummary)").font(.text(13, .medium)).foregroundStyle(store.settings(for: podcastId).hasOverrides ? Palette.goldInk : Palette.ink2)
+                        Text("Settings").textFont(15, .semibold).foregroundStyle(Palette.ink)
+                        Text(" · \(settingsSummary)").textFont(13, .medium).foregroundStyle(store.settings(for: podcastId).hasOverrides ? Palette.goldInk : Palette.ink2)
                     }
                     .lineLimit(1)
                     Spacer(minLength: 0)
@@ -247,12 +252,12 @@ private struct PodcastEpisodeRow: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    if item.isNew { Text("NEW").font(.rounded(10.5, .heavy)).tracking(0.84).foregroundStyle(Palette.tomato) }
+                    if item.isNew { Text("NEW").roundedFont(10.5, .heavy).tracking(0.84).foregroundStyle(Palette.tomato) }
                     if item.isStarred { Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(Palette.mustard) }
                     Text("\(Format.relativeDate(item.episode.pubDate)) · \(Format.duration(item.duration))")
                 }
-                .font(.text(12, .semibold)).foregroundStyle(Palette.ink2)
-                Text(item.episode.title).font(.text(16, .bold)).tracking(-0.1).foregroundStyle(Palette.ink).lineLimit(2)
+                .textFont(12, .semibold).foregroundStyle(Palette.ink2)
+                Text(item.episode.title).textFont(16, .bold).tracking(-0.1).foregroundStyle(Palette.ink).lineLimit(2)
                 HStack(spacing: 7) {
                     if item.isInProgress {
                         ProgressBar(value: item.progress)
@@ -267,7 +272,7 @@ private struct PodcastEpisodeRow: View {
                         DownloadGlyph(item: item)
                     }
                 }
-                .font(.text(12.5, .medium)).foregroundStyle(Palette.ink2).monospacedDigit()
+                .textFont(12.5, .medium).foregroundStyle(Palette.ink2).monospacedDigit()
             }
             .opacity(item.state.played ? 0.45 : 1)
             .frame(maxWidth: .infinity, alignment: .leading)

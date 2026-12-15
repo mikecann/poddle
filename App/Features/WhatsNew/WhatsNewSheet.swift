@@ -75,7 +75,7 @@ struct WhatsNewSheet: View {
             if let url = tour.detailsUrl {
                 Button { openURL(url) } label: {
                     Text("Full release notes \(Image(systemName: "arrow.up.right"))")
-                        .font(.text(15, .semibold))
+                        .textFont(15, .semibold)
                         .foregroundStyle(Palette.tomatoText)
                         .frame(minHeight: 44)
                         .contentShape(.rect)
@@ -101,7 +101,7 @@ struct WhatsNewSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Text("\(page + 1) of \(tour.pages.count)")
-                .font(.text(14, .semibold))
+                .textFont(14, .semibold)
                 .monospacedDigit()
                 .foregroundStyle(Palette.ink3)
                 .accessibilityLabel("What's new, \(page + 1) of \(tour.pages.count)")
@@ -109,7 +109,7 @@ struct WhatsNewSheet: View {
 
             Button { dismiss() } label: {
                 Text("Skip")
-                    .font(.text(15, .semibold))
+                    .textFont(15, .semibold)
                     .frame(minHeight: 44)
                     .contentShape(.rect)
             }
@@ -143,14 +143,14 @@ struct WhatsNewSheet: View {
                     .foregroundStyle(Palette.mustard)
                     .accessibilityHidden(true)
                 Text(page.title)
-                    .font(.rounded(23, .heavy))
+                    .roundedFont(23, .heavy)
                     .tracking(-0.3)
                     .foregroundStyle(Palette.ink)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("whatsNew.title")
             }
             Text(page.text)
-                .font(.text(16))
+                .textFont(16)
                 .lineSpacing(2.5)
                 .foregroundStyle(Palette.body)
         }
