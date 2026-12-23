@@ -1,0 +1,72 @@
+{
+  "icon": "headphones",
+  "color": "purple",
+  "about": "How Poddle is doing, beside whatever you're working on: who's listening, where each App Store version is up to, and what people have asked for in Chef. After an agent changes a feature file, it checks that every scenario still has its steps.",
+  "use": [
+    {
+      "icon": "chart.bar",
+      "text": "Open Stats, App Store or Chef requests on the right of a thread"
+    },
+    {
+      "icon": "hammer",
+      "text": "Click Build the next request when someone has asked for something"
+    },
+    {
+      "icon": "paperplane",
+      "text": "Click Release it once Apple says yes"
+    }
+  ],
+  "sample": {
+    "stats": {
+      "summary": "80 users, 25 listening this week, 61.0 h heard",
+      "items": [
+        {
+          "title": "80 users",
+          "detail": "4 new this week, 15 in 30 days",
+          "icon": "person.2"
+        },
+        {
+          "title": "Last 7 days",
+          "detail": "61.0 h · 190 play sessions · 25 people listening",
+          "icon": "calendar"
+        },
+        {
+          "title": "410 follows",
+          "detail": "Across 130 shows",
+          "icon": "plus.circle"
+        }
+      ]
+    },
+    "app-store": {
+      "items": [
+        {
+          "title": "2.4",
+          "detail": "Waiting for review",
+          "icon": "app.badge"
+        },
+        {
+          "title": "2.3",
+          "detail": "Live",
+          "icon": "app.badge",
+          "tone": "done"
+        }
+      ]
+    },
+    "chef": {
+      "badge": 1,
+      "items": [
+        {
+          "title": "#12 Bigger text on the home page",
+          "detail": "requested",
+          "icon": "text.bubble",
+          "tone": "attention"
+        },
+        {
+          "title": "#11 A dark theme",
+          "detail": "It follows your phone now.",
+          "icon": "checkmark.circle"
+        }
+      ]
+    }
+  }
+}

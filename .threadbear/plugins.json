@@ -1,0 +1,8 @@
+{
+  "suggests": [
+    {
+      "path": "./.threadbear/plugins/poddle",
+      "why": "Poddle's live numbers, App Store status and Chef requests"
+    }
+  ]
+}

@@ -1,0 +1,156 @@
+{
+  "reach": {
+    "run": {
+      "overview": [
+        "npx",
+        "convex",
+        "run",
+        "--prod",
+        "adminStats:overview"
+      ],
+      "requests": [
+        "npx",
+        "convex",
+        "data",
+        "items",
+        "--component",
+        "feedback",
+        "--prod",
+        "--format",
+        "jsonLines",
+        "--limit",
+        "200"
+      ],
+      "versions": [
+        "./.threadbear/bin/app-store.sh"
+      ]
+    },
+    "links": [
+      "appstoreconnect.apple.com"
+    ]
+  },
+  "contributions": [
+    {
+      "id": "website",
+      "kind": "button",
+      "title": "Website",
+      "icon": "safari",
+      "url": "https://poddle.mikecann.app/",
+      "replaces": [
+        "poddle.website"
+      ]
+    },
+    {
+      "id": "app-store-connect",
+      "kind": "button",
+      "title": "App Store Connect",
+      "icon": "app.badge",
+      "url": "https://appstoreconnect.apple.com/apps/6825613455/distribution",
+      "replaces": [
+        "poddle.app-store-connect"
+      ]
+    },
+    {
+      "id": "sentry",
+      "kind": "button",
+      "title": "Sentry",
+      "icon": "exclamationmark.triangle",
+      "url": "https://mikec.sentry.io/issues/?project=4512336956817408",
+      "replaces": [
+        "poddle.sentry"
+      ]
+    },
+    {
+      "id": "release",
+      "kind": "button",
+      "title": "Release it",
+      "icon": "paperplane",
+      "note": "Shows once Apple has approved a version",
+      "prompt": "Apple has approved a version of Poddle. Check where it stands with `node scripts/asc-status.mjs 6825613455`, then release it following \"Shipping an update\" in docs/runbooks/appstore-release.md.",
+      "read": {
+        "script": "app.mikecann.threadbear/app-store.js",
+        "cacheMs": 900000
+      },
+      "needs": [
+        "button.read"
+      ],
+      "replaces": [
+        "poddle.release-it"
+      ]
+    },
+    {
+      "id": "build-next",
+      "kind": "button",
+      "title": "Build the next request",
+      "icon": "hammer",
+      "note": "Shows when someone has asked for something in Chef",
+      "prompt": "Look at the open Chef requests on Poddle's prod (`npx convex data items --component feedback --prod --format jsonLines`), then build the oldest one that's been approved. Ask me if none has.",
+      "read": {
+        "script": "app.mikecann.threadbear/chef.js",
+        "cacheMs": 900000
+      },
+      "needs": [
+        "button.read"
+      ],
+      "replaces": [
+        "poddle.build-the-next-request"
+      ]
+    },
+    {
+      "id": "stats",
+      "kind": "panel",
+      "title": "Stats",
+      "icon": "chart.bar",
+      "note": "Production, counts only, refreshed every 15 minutes",
+      "read": {
+        "script": "app.mikecann.threadbear/stats.js",
+        "cacheMs": 900000,
+        "live": true
+      },
+      "replaces": [
+        "poddle.stats"
+      ]
+    },
+    {
+      "id": "app-store",
+      "kind": "panel",
+      "title": "App Store",
+      "icon": "app.badge",
+      "read": {
+        "script": "app.mikecann.threadbear/app-store.js",
+        "cacheMs": 900000,
+        "live": true
+      },
+      "replaces": [
+        "poddle.app-store"
+      ]
+    },
+    {
+      "id": "chef",
+      "kind": "panel",
+      "title": "Chef requests",
+      "icon": "text.bubble",
+      "read": {
+        "script": "app.mikecann.threadbear/chef.js",
+        "cacheMs": 900000,
+        "live": true
+      },
+      "replaces": [
+        "poddle.chef-requests"
+      ]
+    },
+    {
+      "id": "bdd",
+      "kind": "afterTurn",
+      "title": "BDD pairing",
+      "icon": "checklist",
+      "run": [
+        "./scripts/bdd-check.sh"
+      ],
+      "edited": "features/**",
+      "replaces": [
+        "poddle.bdd-pairing"
+      ]
+    }
+  ]
+}
