@@ -54,9 +54,44 @@ When("they delete their account on the website", async ({ page }) => {
   await page.getByRole("button", { name: "Delete my account" }).click();
 });
 
-Then("the website says their account is deleted", async ({ page }) => {
+Given("deletion replies cannot reach this tab", async ({ page, world }) => {
+  world.memo.deletionReplyLost = "0";
+  world.memo.allowReceipt = "0";
+  await page.routeWebSocket(/\/api\/[^/]+\/sync/, socket => {
+    const server = socket.connectToServer();
+    const deleting = new Set<number>();
+    socket.onMessage(message => {
+      const request = JSON.parse(message.toString()) as { type: string; udfPath?: string; requestId: number };
+      if (request.type === "Mutation" && request.udfPath === "users:deleteAccount") deleting.add(request.requestId);
+      server.send(message);
+    });
+    server.onMessage(message => {
+      const response = JSON.parse(message.toString()) as { type: string; requestId: number; success?: boolean };
+      if (response.type === "MutationResponse" && deleting.has(response.requestId) && response.success) {
+        world.memo.deletionReplyLost = "1";
+        return;
+      }
+      socket.send(message);
+    });
+  });
+  await page.route("**/api/query", async route => {
+    const query = route.request().postDataJSON() as { path?: string };
+    if (query.path === "users:deletionReceipt" && world.memo.allowReceipt !== "1") await route.abort();
+    else await route.continue();
+  });
+});
+
+When("they reload after deletion committed without its reply", async ({ page, world }) => {
+  await expect.poll(() => world.memo.deletionReplyLost).toBe("1");
+  await expect.poll(async () => (await world.call<{ exists: boolean }>("user", { email: world.users.listener })).exists).toBe(false);
+  world.memo.allowReceipt = "1";
+  await page.reload();
+});
+
+Then("the website says their account is deleted", async ({ page, world }) => {
   await expect(page.getByText("Your account's deleted")).toBeVisible();
   await expect(page).toHaveURL(/\/\?deleted=1$/);
+  if (world.memo.deletionReplyLost === "1") await page.screenshot({ path: "e2e/.runtime/deletion-recovered-web.png" });
 });
 
 Then("the listener has no account any more", async ({ world }) => {
@@ -69,4 +104,13 @@ When("their session ends while the tab is still open", async ({ page, world }) =
   await page.clock.install();
   await world.call("reset");
   await page.clock.fastForward("05:00");
+});
+
+When("they delete their account on another device", async ({ world }) => {
+  await world.call("deleteAccount", { email: world.users.listener });
+});
+
+Then("their old shows are gone from the website", async ({ page }) => {
+  await expect(page.getByText("No shows yet. Subscribe to some in the app.")).toBeVisible();
+  await expect(page.locator("ul.shows li")).toHaveCount(0);
 });

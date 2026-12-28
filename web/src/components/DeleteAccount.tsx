@@ -1,8 +1,8 @@
-import { useAuthActions } from "@convex-dev/auth/react";
 import { useMutation } from "convex/react";
 import { useState } from "react";
 import { api } from "../../../convex/_generated/api";
-import { navigate } from "../lib/router";
+import type { Id } from "../../../convex/_generated/dataModel";
+import { beginDeletion, confirmDeletion } from "../lib/deletionRecovery";
 
 // /me's "Delete account": the same two confirmations as the app's Profile tab.
 // users:deleteAccount signs the person out on the server straight away; this
@@ -11,24 +11,27 @@ import { navigate } from "../lib/router";
 type Step = "idle" | "explain" | "sure" | "working";
 
 /** `onLeaving(true)` just before deleting, so the page can drop its live queries (they'd fail once the account's gone). */
-export function DeleteAccount({ onLeaving }: { onLeaving: (leaving: boolean) => void }) {
+export function DeleteAccount({ userId, onLeaving }: { userId: Id<"users">; onLeaving: (leaving: boolean) => void }) {
   const deleteAccount = useMutation(api.users.deleteAccount);
-  const { signOut } = useAuthActions();
   const [step, setStep] = useState<Step>("idle");
   const [error, setError] = useState<string | null>(null);
 
   const run = async () => {
+    if (step === "working") return;
     setStep("working");
     setError(null);
     onLeaving(true);
     try {
-      await deleteAccount({});
-      await signOut();
-      navigate("/?deleted=1", { replace: true });
+      const requestId = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
+      const request = beginDeletion(sessionStorage, userId, requestId);
+      await deleteAccount({ requestId: request.requestId, expectedUserId: userId });
+      confirmDeletion(sessionStorage, request, userId);
+      window.dispatchEvent(new Event("poddle:deletion"));
     } catch {
+      window.dispatchEvent(new Event("poddle:deletion"));
       onLeaving(false);
       setStep("sure");
-      setError("Couldn't delete your account. Check your connection and try again.");
+      setError("We haven't confirmed whether your account was deleted. Check again when you're connected.");
     }
   };
 
@@ -52,7 +55,7 @@ export function DeleteAccount({ onLeaving }: { onLeaving: (leaving: boolean) => 
           Everything goes for good, and you'll be signed out everywhere.
           {error && <p className="error">{error}</p>}
           <div className="actions">
-            <button className="btn" disabled={step === "working"} onClick={() => setStep("idle")}>Keep my account</button>
+            <button className="btn" disabled={step === "working"} onClick={() => setStep("idle")}>{error ? "Close" : "Keep my account"}</button>
             <button className="btn danger" disabled={step === "working"} onClick={() => void run()}>
               {step === "working" ? "Deleting…" : "Delete my account"}
             </button>

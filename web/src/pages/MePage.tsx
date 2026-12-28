@@ -1,15 +1,17 @@
-import { useAuthActions } from "@convex-dev/auth/react";
+import { useAuthActions, useAuthToken } from "@convex-dev/auth/react";
 import { useConvexAuth, useQuery } from "convex/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
+import type { Id } from "../../../convex/_generated/dataModel";
 import { Artwork } from "../components/Artwork";
 import { ChefAdminPanel } from "../components/ChefAdminPanel";
 import { DeleteAccount } from "../components/DeleteAccount";
 import { LockIcon } from "../components/Icons";
-import { SessionBoundary } from "../components/SessionBoundary";
+import { SessionBoundary, SIGN_OUT_RETRY_MS } from "../components/SessionBoundary";
 import { EmptyListening, Layout, Loading } from "../components/Layout";
 import { SignIn } from "../components/SignIn";
+import { deletionSessionUserId } from "../lib/deletionRecovery";
 import { duration, listened, relativeDate } from "../lib/format";
 import { episodePath, showPath } from "../lib/links";
 import { Link } from "../lib/router";
@@ -23,7 +25,7 @@ type Row = FunctionReturnType<typeof api.queue.upNext>[number]["row"];
 export function MePage() {
   const { isAuthenticated, isLoading } = useConvexAuth();
   const { signOut } = useAuthActions();
-  const [leaving, setLeaving] = useState(false);
+  const token = useAuthToken();
   useTitle("Your listening · Poddle", { noindex: true });
   if (isLoading) return <Layout><Loading /></Layout>;
   if (!isAuthenticated) {
@@ -39,12 +41,29 @@ export function MePage() {
   }
   return (
     <Layout wide>
-      <SessionBoundary onSignedOut={() => void signOut()}>
-        {!leaving && <Dashboard />}
-        {!leaving && <ChefAdminPanel />}
-        <DeleteAccount onLeaving={setLeaving} />
+      {/* Keyed by the session's owner: a token refresh keeps the page (and any draft)
+          mounted, while another account signing in clears an old session error.
+          Signing out is always for the token this tab is showing: a bare signOut() revokes whatever
+          is in shared storage, which can be another account a newer tab signed in. */}
+      <SessionBoundary key={deletionSessionUserId(token) ?? ""} retryKey={token} onSignedOut={async () => { if (token) await signOut(token); }}>
+        <SignedIn />
       </SessionBoundary>
     </Layout>
+  );
+}
+
+/** Inside the account-keyed boundary, so a deletion in progress for A never hides B's page. */
+function SignedIn() {
+  const me = useQuery(api.users.me);
+  // Kept while deleting, as the server stops saying who this is once the account's gone.
+  const [leaving, setLeaving] = useState<Id<"users"> | null>(null);
+  const userId = leaving ?? me?.userId;
+  return (
+    <>
+      {!leaving && <Dashboard />}
+      {!leaving && <ChefAdminPanel />}
+      {userId && <DeleteAccount userId={userId} onLeaving={isLeaving => setLeaving(isLeaving ? userId : null)} />}
+    </>
   );
 }
 
@@ -58,6 +77,19 @@ function Dashboard() {
   const week = useQuery(api.stats.totals, { period: "week" });
   const year = useQuery(api.stats.totals, { period: "year" });
   const { signOut } = useAuthActions();
+  const token = useAuthToken();
+  const [signOutTry, setSignOutTry] = useState(0);
+  // A sign-out leaves the session alone if its token is being refreshed at that moment, so it's
+  // tried again until this page goes away.
+  useEffect(() => {
+    if (!signOutTry || !token) return;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let gone = false;
+    void signOut(token).catch(() => {}).finally(() => {
+      if (!gone) retry = setTimeout(() => setSignOutTry(n => n + 1), SIGN_OUT_RETRY_MS);
+    });
+    return () => { gone = true; clearTimeout(retry); };
+  }, [signOutTry, token, signOut]);
   const firstName = me?.name?.split(" ")[0];
 
   return (
@@ -67,7 +99,9 @@ function Dashboard() {
           <h1>{firstName ? `Hey ${firstName}` : "Hey there"}</h1>
           {me?.email && <p className="meta">Signed in as {me.email}</p>}
         </div>
-        <button className="btn" onClick={() => void signOut()}>Sign out</button>
+        <button className="btn" disabled={signOutTry > 0} onClick={() => setSignOutTry(1)}>
+          {signOutTry > 0 ? "Signing out…" : "Sign out"}
+        </button>
       </div>
 
       <section className="stats" aria-label="Stats">

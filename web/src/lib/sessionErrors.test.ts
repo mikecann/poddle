@@ -10,6 +10,11 @@ describe("isSignedOutError", () => {
     ).toBe(true);
   });
 
+  test("an account deleted on another device also ends the browser session", () => {
+    expect(isSignedOutError(new ConvexError({ code: "accountDeleted", message: "This account was deleted." }))).toBe(true);
+    expect(isSignedOutError(new Error('Server Error {"code":"accountDeleted"}'))).toBe(true);
+  });
+
   test("anything else isn't", () => {
     expect(isSignedOutError(new ConvexError({ code: "inviteOnly", message: "x" }))).toBe(false);
     expect(isSignedOutError(new Error("Network down"))).toBe(false);

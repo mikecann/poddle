@@ -5,7 +5,7 @@
 export function isSignedOutError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const data = (error as { data?: unknown }).data;
-  if (data && typeof data === "object" && (data as { code?: unknown }).code === "unauthenticated") return true;
+  if (data && typeof data === "object" && ["unauthenticated", "accountDeleted"].includes(String((data as { code?: unknown }).code))) return true;
   const message = (error as { message?: unknown }).message;
-  return typeof message === "string" && /"code":\s*"unauthenticated"/.test(message);
+  return typeof message === "string" && /"code":\s*"(?:unauthenticated|accountDeleted)"/.test(message);
 }
