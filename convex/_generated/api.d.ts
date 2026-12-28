@@ -15,6 +15,7 @@ import type * as appleRevoke from "../appleRevoke.js";
 import type * as auth from "../auth.js";
 import type * as chef from "../chef.js";
 import type * as crons from "../crons.js";
+import type * as deletionBackfill from "../deletionBackfill.js";
 import type * as devices from "../devices.js";
 import type * as directory from "../directory.js";
 import type * as directoryCache from "../directoryCache.js";
@@ -82,6 +83,7 @@ declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   chef: typeof chef;
   crons: typeof crons;
+  deletionBackfill: typeof deletionBackfill;
   devices: typeof devices;
   directory: typeof directory;
   directoryCache: typeof directoryCache;

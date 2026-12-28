@@ -77,6 +77,15 @@ export const vImportShowState = v.union(
   v.object({ kind: v.literal("matched") }),
 );
 
+/** Account deletion: a permanently fenced identity, bounded sweep, verification and receipt. */
+export const vAccountDeletionState = v.union(
+  v.object({ kind: v.literal("fenced") }),
+  v.object({ kind: v.literal("sweeping") }),
+  v.object({ kind: v.literal("verifying") }),
+  v.object({ kind: v.literal("stalled"), error: v.string() }),
+  v.object({ kind: v.literal("done"), verifiedAt: v.optional(v.number()) }),
+);
+
 /**
  * Owner of a personal row. Optional only until the accounts migration
  * (`migrations:run`) has given every existing row an owner on prod; then make
@@ -144,18 +153,48 @@ export default defineSchema({
    * records how far it got, so it picks up where it left off (accountDeletion.ts).
    */
   accountDeletions: defineTable({
+    // Optional only until prod has run `deletionBackfill:backfill` (docs/runbooks/account-deletion-fixes.md).
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- Rows from before this field exist until the backfill; the next step makes it required.
+    state: v.optional(vAccountDeletionState),
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- As `state`.
+    stateTimers: v.optional(machineTimers),
     userId: v.id("users"),
     requestedAt: v.number(),
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- Immutable capability supplied by new clients; old clients omit it in every state.
+    requestId: v.optional(v.string()),
     /** The table being emptied now (`accountDeletion.STAGES`). */
     stage: v.string(),
     /** Full passes over every stage; another pass runs if rows turned up behind it. */
     passes: v.number(),
     deletedRows: v.number(),
     lastStepAt: v.number(),
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- Receipt projection retained for the existing operator index; only the machine finish effect sets it.
     finishedAt: v.optional(v.number()),
   })
     .index("by_user", ["userId"])
-    .index("by_finishedAt_lastStepAt", ["finishedAt", "lastStepAt"]),
+    .index("by_finishedAt_lastStepAt", ["finishedAt", "lastStepAt"])
+    .index("by_requestId", ["requestId"]),
+
+  /** Immutable recovery capabilities; several devices can reference the same receipt. */
+  deletionRequests: defineTable({ requestId: v.string(), deletionId: v.id("accountDeletions") })
+    .index("by_requestId", ["requestId"]),
+
+  /** Rotating cursor for bounded storage orphan collection. */
+  storageGc: defineTable({ key: v.string(), afterTime: v.number(), afterId: v.string() }).index("by_key", ["key"]),
+
+  /** Upload capabilities and files are owned before clients can attach them. */
+  uploadTickets: defineTable({
+    userId: v.id("users"), token: v.string(), target: v.union(v.literal("import"), v.literal("chef")),
+    expiresAt: v.number(),
+  }).index("by_user", ["userId"]).index("by_token", ["token"]).index("by_expiresAt", ["expiresAt"]),
+  /** Immutable single-use association; by_ticket checks a capability before any bytes are stored. */
+  uploadClaims: defineTable({
+    userId: v.id("users"), ticketId: v.id("uploadTickets"), uploadId: v.string(), expiresAt: v.number(),
+  }).index("by_user", ["userId"]).index("by_ticket", ["ticketId"]).index("by_expiresAt", ["expiresAt"]),
+  ownedUploads: defineTable({
+    userId: v.id("users"), storageId: v.id("_storage"), expiresAt: v.number(),
+    uploadId: v.optional(v.string()), part: v.optional(v.number()), span: v.optional(v.number()),
+  }).index("by_user", ["userId"]).index("by_storage", ["storageId"]).index("by_expiresAt", ["expiresAt"]).index("by_upload", ["uploadId", "part"]),
 
   /** Test sign-in hands the email it wants to `users:createUserAnonymous` through here (dev only). */
   testSignIns: defineTable({ email: v.string() }),
@@ -434,6 +473,8 @@ export default defineSchema({
   importBatches: defineTable({
     userId: vOwner,
     source: v.literal("overcast"),
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- Inline OPML has no source file; upload ownership is optional in every import state.
+    storageId: v.optional(v.id("_storage")),
     /** The importBatch machine's state (lifecycles/importBatch.ts). The API still shows it as `status`. */
     state: vImportBatchState,
     stateTimers: machineTimers,
@@ -504,6 +545,7 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_user_startedAt", ["userId", "startedAt"])
+    .index("by_storageId", ["storageId"])
     .index("by_user_updatedAt", ["userId", "updatedAt"])
     // Not by user: the admin Machines page counts every person's imports per state.
     .index("by_state", ["state.kind"]),

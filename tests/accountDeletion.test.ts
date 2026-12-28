@@ -87,6 +87,9 @@ async function seedPerson(t: T, ids: { podcastId: Id<"podcasts">; episodeId: Id<
         lastSeenAt: at, updatedAt: at,
       });
       await ctx.db.insert("syncWakes", { userId, dueAt: at });
+      const ticketId = await ctx.db.insert("uploadTickets", { userId, token: `${userId}-t${i}`, target: "import", expiresAt: at });
+      await ctx.db.insert("uploadClaims", { userId, ticketId, uploadId: `${userId}-u${i}`, expiresAt: at });
+      await ctx.db.insert("ownedUploads", { userId, storageId: await ctx.storage.store(new Blob([`file ${i}`])), expiresAt: at });
       const stats = { wall: 60, content: 60, speedSaved: 0, smartSaved: 0, sessions: 1 };
       const rollup = { ...stats, rateContent: 60, estimatedWall: 0, episodesStarted: 1, episodesCompleted: 0 };
       await ctx.db.insert("statsDays", { userId, day: `2025-10-1${i}`, ...rollup, liveHours: [] });
@@ -172,6 +175,8 @@ describe("account deletion", { timeout: 60_000 }, () => {
     await drain(leaving);
     expect(await counts(leaving, leavingId)).toEqual(allZero(before));
     expect(await counts(staying, stayingId)).toEqual(before);
+    // Their uploaded files went with the rows; the other person's are still there.
+    expect(await leaving.run(async (ctx) => (await ctx.db.system.query("_storage").collect()).length)).toBe(before.ownedUploads);
     expect(await staying.query(api.users.me, {})).toMatchObject({ email: MIKE });
     const deletion = await leaving.run((ctx) => ctx.db.query("accountDeletions").first());
     expect(deletion).toMatchObject({ userId: leavingId, finishedAt: expect.any(Number), deletedRows: expect.any(Number) });
@@ -278,6 +283,49 @@ describe("account deletion", { timeout: 60_000 }, () => {
       t.raw.mutation(api.users.deleteAccount, { admin: { token: TOKEN, email: OTHER } } as never),
     ).rejects.toThrow();
     expect(await t.run((ctx) => ctx.db.query("accountDeletions").collect())).toEqual([]);
+  });
+});
+
+// Two deploys move accountDeletions onto a state machine, and this is the first: every record gets
+// a state, so the second can require one (docs/runbooks/account-deletion-fixes.md).
+describe("every deletion record gets a state", { timeout: 60_000 }, () => {
+  const backfill = (t: T) => t.run((ctx) => ctx.runMutation(internal.deletionBackfill.backfill, { cursor: null }));
+
+  test("a new one has it from the start, so the backfill leaves it alone", async () => {
+    const t = setupDeletion();
+    await seedPerson(t, await seedCatalogue(t), 1);
+    await t.mutation(api.users.deleteAccount, {});
+    const record = () => t.run((ctx) => ctx.db.query("accountDeletions").first());
+    expect(await record()).toMatchObject({ state: { kind: "sweeping" }, stateTimers: [] });
+    await drain(t);
+    const finished = await record();
+    expect(finished).toMatchObject({ state: { kind: "done" }, stateTimers: [], finishedAt: expect.any(Number) });
+    expect(await backfill(t)).toMatchObject({ done: true, filled: 0 });
+    expect(await record()).toEqual(finished);
+  });
+
+  test("older ones get the state they were in, and an unfinished one still finishes", async () => {
+    const t = setupDeletion();
+    await seedPerson(t, await seedCatalogue(t), 1);
+    const userId = await t.userId();
+    const seeded = await counts(t, userId);
+    const old = { userId, requestedAt: 1, passes: 0, deletedRows: 5, lastStepAt: 2 };
+    const [finished, unfinished] = await t.run(async (ctx) => {
+      await ctx.db.patch(userId, { deletedAt: 1 });
+      const finishedId = await ctx.db.insert("accountDeletions", { ...old, stage: "done", finishedAt: 3 });
+      return [finishedId, await ctx.db.insert("accountDeletions", { ...old, stage: "queueItems" })];
+    });
+    const record = (id: Id<"accountDeletions">) => t.run((ctx) => ctx.db.get(id));
+
+    expect(await backfill(t)).toMatchObject({ done: true, filled: 2 });
+    expect(await record(finished)).toMatchObject({ ...old, stage: "done", finishedAt: 3, state: { kind: "done" }, stateTimers: [] });
+    expect(await record(unfinished)).toMatchObject({ ...old, stage: "queueItems", state: { kind: "sweeping" }, stateTimers: [] });
+    expect(await backfill(t)).toMatchObject({ filled: 0 });
+
+    expect(await t.run((ctx) => ctx.runMutation(internal.accountDeletion.resumeStalled, {}))).toBe(1);
+    await drain(t);
+    expect(await record(unfinished)).toMatchObject({ stage: "done", state: { kind: "done" }, finishedAt: expect.any(Number) });
+    expect(await counts(t, userId)).toEqual(allZero(seeded));
   });
 });
 

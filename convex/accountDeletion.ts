@@ -52,6 +52,9 @@ export const PERSONAL_INDEX = {
   importBatches: "by_user_startedAt",
   exaKeys: "by_user",
   suggestions: "by_user",
+  uploadTickets: "by_user",
+  uploadClaims: "by_user",
+  ownedUploads: "by_user",
 } as const;
 type PersonalTable = keyof typeof PERSONAL_INDEX;
 
@@ -114,6 +117,18 @@ const SWEEPS: Record<PersonalTable | "chefRequests", Sweep> = {
   statsAllTime: plain("statsAllTime"),
   exaKeys: plain("exaKeys"),
   suggestions: plain("suggestions"),
+  // Nothing here writes these three yet: the next version does (docs/runbooks/account-deletion-fixes.md).
+  // Swept already, so that putting this version back after that one leaves nobody's file behind.
+  uploadTickets: plain("uploadTickets"),
+  uploadClaims: plain("uploadClaims"),
+  ownedUploads: async (ctx, userId, budget) => {
+    const rows = await ctx.db.query("ownedUploads").withIndex("by_user", (q) => q.eq("userId", userId)).take(budget);
+    for (const row of rows) {
+      if (await ctx.db.system.get("_storage", row.storageId)) await ctx.storage.delete(row.storageId);
+      await ctx.db.delete("ownedUploads", row._id);
+    }
+    return rows.length;
+  },
   // Each import batch's scratch rows (keyed by batch, not person) go before it.
   importBatches: async (ctx, userId, budget) => {
     let deleted = 0;
@@ -168,6 +183,9 @@ const SWEEPS: Record<PersonalTable | "chefRequests", Sweep> = {
 /** The order the stages run in. */
 export const STAGES = Object.keys(SWEEPS) as (keyof typeof SWEEPS)[];
 
+/** The state the next version's machine will find a deletion in. This version goes by `finishedAt`. */
+const inState = (kind: "sweeping" | "done") => ({ state: { kind }, stateTimers: [] });
+
 /**
  * Starts (or restarts) deleting someone's data. Idempotent: an unfinished
  * deletion is picked up again rather than started twice.
@@ -184,6 +202,7 @@ export async function startDeletion(ctx: Ctx, userId: UserId): Promise<Id<"accou
     return existing._id;
   }
   const deletionId = await ctx.db.insert("accountDeletions", {
+    ...inState("sweeping"),
     userId,
     requestedAt: now,
     stage: STAGES[0]!,
@@ -223,7 +242,7 @@ export const step = internalMutation({
       if (budget > 0) stageIndex++;
     }
     const now = Date.now();
-    const progress = { deletedRows: deletion.deletedRows + deleted, lastStepAt: now };
+    const progress = { ...inState("sweeping"), deletedRows: deletion.deletedRows + deleted, lastStepAt: now };
     if (stageIndex < STAGES.length) {
       await ctx.db.patch("accountDeletions", deletionId, { ...progress, stage: STAGES[stageIndex]! });
       await ctx.scheduler.runAfter(0, internal.accountDeletion.step, { deletionId });
@@ -236,7 +255,7 @@ export const step = internalMutation({
       await ctx.scheduler.runAfter(0, internal.accountDeletion.step, { deletionId });
       return null;
     }
-    await ctx.db.patch("accountDeletions", deletionId, { ...progress, stage: "done", passes: deletion.passes + 1, finishedAt: now });
+    await ctx.db.patch("accountDeletions", deletionId, { ...progress, ...inState("done"), stage: "done", passes: deletion.passes + 1, finishedAt: now });
     console.log(`Account deletion ${deletionId} finished: ${progress.deletedRows} rows`);
     return null;
   },
