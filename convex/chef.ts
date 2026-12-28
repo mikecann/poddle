@@ -5,13 +5,16 @@ import { chefAdmin, exposeChefApi } from "@convex-dev/feedback";
 import { components } from "./_generated/api";
 import type { QueryCtx } from "./_generated/server";
 import { currentUserId } from "./lib/identity";
+import { userMutation } from "./lib/auth";
+import { uploadUrl } from "./uploads";
+import { v } from "convex/values";
 
 // The build and ship functions (buildState, buildCard, shipCandidate, ...) stay
 // exported even with no cloud builds: ChefKit and the web panel still call them,
 // and they answer "cloud builds are off" or nothing rather than failing.
 export const {
   agentState, listPublicItems, submitRequest, upvoteRequest, answerRefinement, skipRefinement,
-  generateUploadUrl, submitRequestWithMedia, listAttachments,
+  submitRequestWithMedia, listAttachments,
   mine, amAdmin, whoAmI, awaitingApproval, review, whatsNew,
   approvalSnapshot, prepareApproval, approveSnapshot, runLogs, skillFeedback,
   approvalRequests, approveApprovalRequest, declineApprovalRequest, runScreenshots,
@@ -27,6 +30,12 @@ export const {
     const user = await (ctx as unknown as QueryCtx).db.get("users", userId as never);
     return user?.name ?? user?.email ?? null;
   },
+});
+
+/** All uploads have an owner before their storage id reaches the client. */
+export const generateUploadUrl = userMutation({
+  args: {}, returns: v.string(),
+  handler: async (ctx) => await uploadUrl(ctx, ctx.userId, "chef"),
 });
 
 // For `npx chef` (through `npx convex run`): name the app's admin, and the

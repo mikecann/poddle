@@ -1,3 +1,5 @@
+import { register as registerStateMachines } from "@convex-dev/state-machines/test";
+import { registerCore } from "@convex-dev/auth/test";
 import { convexTest } from "convex-test";
 import feedbackTest from "@convex-dev/feedback/test";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -19,6 +21,8 @@ function setupDeletion() {
   vi.useFakeTimers();
   const raw = convexTest(schema, modules);
   feedbackTest.register(raw);
+  registerCore(raw);
+  registerStateMachines(raw);
   return signedIn(raw, OTHER);
 }
 
@@ -160,7 +164,8 @@ describe("account deletion", { timeout: 60_000 }, () => {
     const leavingId = await leaving.userId();
     const stayingId = await staying.userId();
     const before = await counts(staying, stayingId);
-    expect(Object.values(before).every((n) => n > 0)).toBe(true);
+    // Every personal table, so a new one can't join PERSONAL_INDEX without rows here to delete.
+    expect(Object.entries(before).filter(([, n]) => n === 0)).toEqual([]);
     expect(await counts(leaving, leavingId)).toEqual(before);
 
     await leaving.mutation(api.users.deleteAccount, {});
@@ -188,6 +193,81 @@ describe("account deletion", { timeout: 60_000 }, () => {
     });
   });
 
+  test("removes their votes, notifications and answers on other people's Chef requests, and demotes their Chef role", async () => {
+    const leaving = setupDeletion();
+    const admin = leaving.as(MIKE);
+    const friend = leaving.as("friend@example.com");
+    await leaving.raw.mutation(internal.chef.chefSetAdmin, { userId: await admin.userId() });
+    await friend.mutation(api.chef.submitRequest, { title: "Sleep timer to the end of the chapter" });
+    const [waiting] = await admin.query(api.chef.awaitingApproval, {});
+    const snapshot = await admin.mutation(api.chef.prepareApproval, { id: waiting!.id });
+    await admin.mutation(api.chef.approveSnapshot, snapshot);
+    await leaving.mutation(api.chef.upvoteRequest, { id: waiting!.id });
+    await admin.mutation(api.chef.upvoteRequest, { id: waiting!.id });
+    // A status change notifies everyone who voted, so the leaving person gets one.
+    const itemId = waiting!.id as never;
+    await leaving.raw.mutation(components.feedback.items.transitionState, { itemId, state: "inProgress" as never });
+    const leavingId = await leaving.userId();
+    const adminId = await admin.userId();
+    expect(await leaving.raw.query(components.feedback.notifications.listForUser, { userId: leavingId })).not.toEqual([]);
+    // As an admin they also answered one of Chef's questions.
+    await leaving.raw.mutation(internal.chef.chefSetAdmin, { userId: leavingId });
+    const question = await leaving.raw.mutation(components.feedback.items.create, {
+      userId: "chef", title: "Which chapter source?", description: "", kind: "refinement",
+    });
+    await leaving.mutation(api.chef.answerRefinement, { id: question, answer: "Use the feed's own chapters" });
+    const answers = async () => (await leaving.raw.query(components.feedback.devLogs.listForItem, { itemId: question })) as { message: string }[];
+    expect((await answers()).map((l) => l.message)).toContain("Use the feed's own chapters");
+
+    await leaving.mutation(api.users.deleteAccount, {});
+    await drain(leaving);
+
+    expect(await leaving.raw.query(components.feedback.bids.getUserBid, { userId: leavingId, itemId })).toBeNull();
+    expect(await leaving.raw.query(components.feedback.notifications.listForUser, { userId: leavingId })).toEqual([]);
+    expect(await answers()).toEqual([]);
+    // Their role row stays as a plain member, so Chef still counts registered users.
+    expect(await leaving.raw.query(components.feedback.users.get, { userId: leavingId })).toMatchObject({ role: "member" });
+    expect((await leaving.raw.query(internal.accountDeletion.remaining, { userId: leavingId })).counts.chefTraces).toBe(0);
+    // Everyone else's votes, notifications and the request itself stay.
+    expect(await leaving.raw.query(components.feedback.bids.getUserBid, { userId: adminId, itemId })).not.toBeNull();
+    expect(await leaving.raw.query(components.feedback.notifications.listForUser, { userId: adminId })).not.toEqual([]);
+    const board: { title: string; voteCount: number }[] = await friend.query(api.chef.listPublicItems, {});
+    expect(board.map((r) => [r.title, r.voteCount])).toEqual([["Sleep timer to the end of the chapter", 1]]);
+  });
+
+  test("the Chef backfill reopens deletions that finished before votes were swept", async () => {
+    const leaving = setupDeletion();
+    const leavingId = await leaving.userId();
+    const itemId = await leaving.raw.mutation(components.feedback.items.create, { userId: "someone-else", title: "Make it purple", description: "" });
+    await leaving.raw.mutation(components.feedback.items.transitionState, { itemId, state: "requested" });
+    await leaving.mutation(api.users.deleteAccount, {});
+    await drain(leaving);
+    // What an older build left behind: a finished, verified job and a vote still stored.
+    await leaving.raw.mutation(components.feedback.bids.place, { userId: leavingId, itemId, amount: 1 });
+    const jobs = () => leaving.run((ctx) => ctx.db.query("accountDeletions").collect());
+    expect(await jobs()).toHaveLength(1);
+    await leaving.raw.mutation(internal.deletionBackfill.sweepChefTraces, { cursor: null });
+    await drain(leaving);
+    expect(await leaving.raw.query(components.feedback.bids.getUserBid, { userId: leavingId, itemId })).toBeNull();
+    expect((await jobs()).map((j) => j.state.kind)).toEqual(["done", "done"]);
+    // Nothing left, so running it again starts nothing.
+    await leaving.raw.mutation(internal.deletionBackfill.sweepChefTraces, { cursor: null });
+    expect(await jobs()).toHaveLength(2);
+  });
+
+  test("deleting the only Chef user keeps admin-only Chef answers closed to strangers", async () => {
+    const leaving = setupDeletion();
+    const leavingId = await leaving.userId();
+    await leaving.raw.mutation(internal.chef.chefSetAdmin, { userId: leavingId });
+    const question = await leaving.raw.mutation(components.feedback.items.create, {
+      userId: "chef", title: "Which chapter source?", description: "", kind: "refinement",
+    });
+    await leaving.mutation(api.users.deleteAccount, {});
+    await drain(leaving);
+    expect(await leaving.raw.query(components.feedback.users.hasAppUsers, {})).toBe(true);
+    await expect(leaving.raw.mutation(api.chef.answerRefinement, { id: question, answer: "anonymous" })).rejects.toThrow();
+  });
+
   test("stops polling a feed nobody subscribes to any more", async () => {
     const t = setupDeletion();
     const ids = await seedCatalogue(t);
@@ -196,6 +276,30 @@ describe("account deletion", { timeout: 60_000 }, () => {
     await drain(t);
     const state = await t.run((ctx) => ctx.db.query("feedStates").first());
     expect(state?.active).toBe(false);
+  });
+
+  test("a show only they had, and had switched to private, stays off the web", async () => {
+    const t = setupDeletion();
+    const { podcastId, episodeId } = await seedCatalogue(t);
+    expect(await t.raw.query(api.share.show, { podcastId })).not.toBeNull();
+    await t.mutation(api.podcasts.setPrivate, { podcastId, isPrivate: true });
+    await t.mutation(api.users.deleteAccount, {});
+    await drain(t);
+    expect(await t.run((ctx) => ctx.db.query("subscriptions").collect())).toEqual([]);
+    expect(await t.raw.query(api.share.show, { podcastId })).toBeNull();
+    expect(await t.raw.query(api.share.episode, { episodeId })).toBeNull();
+  });
+
+  test("their private switch goes with them when someone else still has the show", async () => {
+    const t = setupDeletion();
+    const { podcastId } = await seedCatalogue(t);
+    const mike = t.as(MIKE);
+    await mike.mutation(api.podcasts.setPrivate, { podcastId, isPrivate: false });
+    await t.mutation(api.podcasts.setPrivate, { podcastId, isPrivate: true });
+    await t.mutation(api.users.deleteAccount, {});
+    await drain(t);
+    expect((await mike.query(api.podcasts.get, { podcastId }))?.podcast.isPrivate).toBe(false);
+    expect(await t.run(async (ctx) => (await ctx.db.get(podcastId))?.isPrivate)).toBe(false);
   });
 
   test("works through a big library in batches", async () => {
@@ -286,49 +390,6 @@ describe("account deletion", { timeout: 60_000 }, () => {
   });
 });
 
-// Two deploys move accountDeletions onto a state machine, and this is the first: every record gets
-// a state, so the second can require one (docs/runbooks/account-deletion-fixes.md).
-describe("every deletion record gets a state", { timeout: 60_000 }, () => {
-  const backfill = (t: T) => t.run((ctx) => ctx.runMutation(internal.deletionBackfill.backfill, { cursor: null }));
-
-  test("a new one has it from the start, so the backfill leaves it alone", async () => {
-    const t = setupDeletion();
-    await seedPerson(t, await seedCatalogue(t), 1);
-    await t.mutation(api.users.deleteAccount, {});
-    const record = () => t.run((ctx) => ctx.db.query("accountDeletions").first());
-    expect(await record()).toMatchObject({ state: { kind: "sweeping" }, stateTimers: [] });
-    await drain(t);
-    const finished = await record();
-    expect(finished).toMatchObject({ state: { kind: "done" }, stateTimers: [], finishedAt: expect.any(Number) });
-    expect(await backfill(t)).toMatchObject({ done: true, filled: 0 });
-    expect(await record()).toEqual(finished);
-  });
-
-  test("older ones get the state they were in, and an unfinished one still finishes", async () => {
-    const t = setupDeletion();
-    await seedPerson(t, await seedCatalogue(t), 1);
-    const userId = await t.userId();
-    const seeded = await counts(t, userId);
-    const old = { userId, requestedAt: 1, passes: 0, deletedRows: 5, lastStepAt: 2 };
-    const [finished, unfinished] = await t.run(async (ctx) => {
-      await ctx.db.patch(userId, { deletedAt: 1 });
-      const finishedId = await ctx.db.insert("accountDeletions", { ...old, stage: "done", finishedAt: 3 });
-      return [finishedId, await ctx.db.insert("accountDeletions", { ...old, stage: "queueItems" })];
-    });
-    const record = (id: Id<"accountDeletions">) => t.run((ctx) => ctx.db.get(id));
-
-    expect(await backfill(t)).toMatchObject({ done: true, filled: 2 });
-    expect(await record(finished)).toMatchObject({ ...old, stage: "done", finishedAt: 3, state: { kind: "done" }, stateTimers: [] });
-    expect(await record(unfinished)).toMatchObject({ ...old, stage: "queueItems", state: { kind: "sweeping" }, stateTimers: [] });
-    expect(await backfill(t)).toMatchObject({ filled: 0 });
-
-    expect(await t.run((ctx) => ctx.runMutation(internal.accountDeletion.resumeStalled, {}))).toBe(1);
-    await drain(t);
-    expect(await record(unfinished)).toMatchObject({ stage: "done", state: { kind: "done" }, finishedAt: expect.any(Number) });
-    expect(await counts(t, userId)).toEqual(allZero(seeded));
-  });
-});
-
 describe("signing in again after deleting", { timeout: 60_000 }, () => {
   const google = (email: string) => ({
     name: "google" as const,
@@ -344,15 +405,15 @@ describe("signing in again after deleting", { timeout: 60_000 }, () => {
     const userId = await t.userId();
     await t.mutation(api.users.deleteAccount, {});
 
-    // Still deleting: not yet.
+    // Provider callbacks cannot reactivate a retired user id.
     await expect(t.raw.mutation(internal.users.onSignInGoogle, { provider: google(OTHER), userId })).rejects.toThrow(/still being deleted/);
     await drain(t);
-    // Invite-only and not on the list: no.
-    await expect(t.raw.mutation(internal.users.onSignInGoogle, { provider: google(OTHER), userId })).rejects.toThrow(/invite-only/);
-    // Open sign-up: back, with nothing in it.
+    await expect(t.raw.mutation(internal.users.createUserGoogle, { provider: google(OTHER) })).rejects.toThrow(/invite-only/);
     vi.stubEnv("PODDLE_OPEN_SIGNUP", "1");
-    await t.raw.mutation(internal.users.onSignInGoogle, { provider: google(OTHER), userId });
-    expect(await t.query(api.users.me, {})).toMatchObject({ userId, email: OTHER, name: "Back Again" });
-    expect(await t.query(api.queue.upNext, {})).toEqual([]);
+    const freshId = await t.raw.mutation(internal.users.createUserGoogle, { provider: google(OTHER) });
+    expect(freshId).not.toBe(userId);
+    await t.raw.mutation(internal.users.onSignInGoogle, { provider: google(OTHER), userId: freshId });
+    expect(await t.query(api.users.me, {})).toBeNull();
+    expect(await t.raw.withIdentity({ subject: freshId }).query(api.queue.upNext, {})).toEqual([]);
   });
 });

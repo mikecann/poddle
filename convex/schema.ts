@@ -139,9 +139,8 @@ export default defineSchema({
     isTest: v.optional(v.boolean()),
     /**
      * Set when the person deleted their account (`users:deleteAccount`). The row
-     * stays as a tombstone with no name, email or photo, because Convex Auth keeps
-     * its provider account pointing at this id: signing in again with the same
-     * Apple or Google account brings it back, empty (users.ts).
+     * stays permanently retired with no profile. Provider bindings and sessions
+     * are purged; a verified return sign-in creates or links a fresh id.
      */
     deletedAt: v.optional(v.number()),
   })
@@ -153,11 +152,8 @@ export default defineSchema({
    * records how far it got, so it picks up where it left off (accountDeletion.ts).
    */
   accountDeletions: defineTable({
-    // Optional only until prod has run `deletionBackfill:backfill` (docs/runbooks/account-deletion-fixes.md).
-    // eslint-disable-next-line machines/no-optional-on-machine-tables -- Rows from before this field exist until the backfill; the next step makes it required.
-    state: v.optional(vAccountDeletionState),
-    // eslint-disable-next-line machines/no-optional-on-machine-tables -- As `state`.
-    stateTimers: v.optional(machineTimers),
+    state: vAccountDeletionState,
+    stateTimers: machineTimers,
     userId: v.id("users"),
     requestedAt: v.number(),
     // eslint-disable-next-line machines/no-optional-on-machine-tables -- Immutable capability supplied by new clients; old clients omit it in every state.

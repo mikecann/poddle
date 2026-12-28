@@ -35,6 +35,7 @@ export const importBatch = defineMachine(
     events: {
       server: {
         START: {},
+        CANCEL: {},
         PARSED: {},
         FAILED: { error: v.string() },
         ALL_MATCHED: {},
@@ -68,6 +69,7 @@ export const importBatch = defineMachine(
             effect: "startWorker",
             description: "Every show is staged: the first run of the worker starts fetching their feeds.",
           },
+          CANCEL: { to: "failed", effect: "cancel", description: "Account deletion stops parsing and cancels its read deadline." },
           FAILED: { to: "failed", effect: "fail", description: "The file couldn't be read (not an OPML file, or the upload's gone)." },
           READ_STALLED: { to: "failed", effect: "readStalled", description: "Reading stopped part way. The person is asked to import again." },
         },
@@ -82,6 +84,7 @@ export const importBatch = defineMachine(
           },
         },
         on: {
+          CANCEL: { to: "failed", effect: "cancel", description: "Account deletion stops the import and cancels its worker watchdog." },
           CHECK: [
             { guard: "madeProgress", effect: "keepGoing", description: "It got somewhere since the last check: carry on." },
             {
@@ -119,6 +122,7 @@ export const importBatch = defineMachine(
         await ctx.scheduler.runAfter(0, processBatch, { batchId: id, worker });
         return { kind: "fetching", worker, restarts: state.restarts + 1 };
       },
+      cancel: async () => ({ kind: "failed", finishedAt: Date.now(), error: "Account deleted." }),
       finish: async () => ({ kind: "done", finishedAt: Date.now() }),
       fail: async (ctx, { id, event }) => await failed(ctx, id, event.error),
       readStalled: async (ctx, { id }) => await failed(ctx, id, "Reading the file stopped part way. Try importing it again."),

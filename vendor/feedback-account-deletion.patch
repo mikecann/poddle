@@ -1,0 +1,402 @@
+--- a/src/component/schema.ts
++++ b/src/component/schema.ts
+@@ -761,7 +761,7 @@
+     authorId: v.string(),
+     message: v.string(),
+     stamp: v.number(),
+-  }).index("by_item", ["itemId"]),
++  }).index("by_item", ["itemId"]).index("by_author", ["authorId"]),
+ 
+   notifications: defineTable({
+     userId: v.string(),
+@@ -857,6 +857,14 @@
+   }).index("by_key", ["key"]),
+ 
+   // ----------- Chef pipeline (docs/chef-pipeline.md) -----------
++
++  // How far each clean-up walk has got ("uploads", "snapshots").
++  storageGc: defineTable({ key: v.string(), afterTime: v.number(), afterId: v.string() }).index("by_key", ["key"]),
++
++  ownedUploads: defineTable({
++    userId: v.string(), storageId: v.id("_storage"), expiresAt: v.number(),
++    uploadId: v.optional(v.string()), part: v.optional(v.number()), span: v.optional(v.number()),
++  }).index("by_user", ["userId"]).index("by_storage", ["storageId"]).index("by_upload", ["uploadId", "part"]).index("by_expiresAt", ["expiresAt"]),
+ 
+   // Exactly the bytes an admin approved for a cloud build. Written by
+   // chefSnapshots.prepareApproval and never patched again, except the one-time
+@@ -1095,7 +1103,7 @@
+     width: v.number(),
+     height: v.number(),
+     createdAt: v.number(),
+-  }).index("by_runId_and_name", ["runId", "name"]),
++  }).index("by_runId_and_name", ["runId", "name"]).index("by_storageId", ["storageId"]),
+ 
+   // One row per request through the inference proxy (/chef-agent/ai).
+   chefInference: defineTable(chefInferenceFields)
+--- a/src/component/attachments.ts
++++ b/src/component/attachments.ts
+@@ -18,7 +18,7 @@
+   maxScreenshots: 4,
+   maxAudio: 1,
+   maxScreenshotBytes: 10 * 1024 * 1024,
+-  maxAudioBytes: 25 * 1024 * 1024,
++  maxAudioBytes: 16 * 1024 * 1024,
+   // An upload must be attached within this window (prevents attaching some
+   // long-lived blob that happens to sit in component storage).
+   freshMs: 60 * 60 * 1000,
+@@ -59,6 +59,97 @@
+   handler: async (ctx) => await ctx.storage.generateUploadUrl(),
+ });
+ 
++// Host-authenticated uploads use these mutations through an HTTP proxy. Each
++// temporary file and its owner commit together, including interrupted uploads.
++export const storePart = mutation({
++  args: { userId: v.string(), uploadId: v.string(), part: v.number(), bytes: v.bytes(), expiresAt: v.number() }, returns: v.null(),
++  handler: async (ctx, a) => {
++    if (a.bytes.byteLength > 512 * 1024 || !Number.isInteger(a.part) || a.part < 0 || a.part >= 32) throw new Error("Invalid upload chunk");
++    const previous = await ctx.db.query("ownedUploads").withIndex("by_upload", q => q.eq("uploadId", a.uploadId).eq("part", a.part)).first();
++    if (previous) throw new Error("Upload chunk already received");
++    const storageId = await ctx.storage.store(new Blob([a.bytes]));
++    await ctx.db.insert("ownedUploads", { userId: a.userId, uploadId: a.uploadId, part: a.part, storageId, expiresAt: a.expiresAt });
++    return null;
++  },
++});
++
++async function readParts(ctx: MutationCtx, userId: string, rows: Doc<"ownedUploads">[]) {
++  const blobs: Blob[] = [];
++  let span = 0;
++  const start = rows[0]?.part ?? 0;
++  for (const row of rows) {
++    if (row.userId !== userId || row.part !== start + span) throw new Error("Incomplete upload");
++    const blob = await ctx.storage.get(row.storageId);
++    if (!blob) throw new Error("Upload chunk expired");
++    blobs.push(blob);
++    span += row.span ?? 1;
++  }
++  return { blobs, span, start };
++}
++async function safeDeleteStoredFile(ctx: MutationCtx, storageId: Id<"_storage">) {
++  if (await ctx.db.system.get("_storage", storageId)) await ctx.storage.delete(storageId);
++}
++async function deleteParts(ctx: MutationCtx, rows: Doc<"ownedUploads">[]) {
++  for (const row of rows) {
++    // The version before this one attaches a file without clearing its row here, so going back
++    // to it for a while leaves rows for files that are in use.
++    const attached = await ctx.db.query("attachments").withIndex("by_storageId", q => q.eq("storageId", row.storageId)).first();
++    if (!attached) await safeDeleteStoredFile(ctx, row.storageId);
++    await ctx.db.delete("ownedUploads", row._id);
++  }
++}
++
++export const compactUpload = mutation({
++  args: { userId: v.string(), uploadId: v.string() }, returns: v.boolean(),
++  handler: async (ctx, { userId, uploadId }) => {
++    const rows = await ctx.db.query("ownedUploads").withIndex("by_upload", q => q.eq("uploadId", uploadId)).take(9);
++    if (rows.length <= 8) return false;
++    const group = rows.slice(0, 8);
++    const { blobs, span, start } = await readParts(ctx, userId, group);
++    const storageId = await ctx.storage.store(new Blob(blobs));
++    await ctx.db.insert("ownedUploads", { userId, uploadId, part: start, span, storageId, expiresAt: group[0].expiresAt });
++    await deleteParts(ctx, group);
++    return true;
++  },
++});
++
++export const finishUpload = mutation({
++  args: { userId: v.string(), uploadId: v.string(), parts: v.number(), contentType: v.string(), expiresAt: v.number() }, returns: v.id("_storage"),
++  handler: async (ctx, a) => {
++    const rows = await ctx.db.query("ownedUploads").withIndex("by_upload", q => q.eq("uploadId", a.uploadId)).take(9);
++    if (!rows.length || rows.length > 8) throw new Error("Incomplete upload");
++    const { blobs, span, start } = await readParts(ctx, a.userId, rows);
++    if (start !== 0 || span !== a.parts) throw new Error("Incomplete upload");
++    const blob = new Blob(blobs, { type: a.contentType });
++    if (blob.size > LIMITS.maxAudioBytes) throw new Error("Files must be 16 MB or smaller");
++    const storageId = await ctx.storage.store(blob);
++    await ctx.db.insert("ownedUploads", { userId: a.userId, storageId, expiresAt: a.expiresAt });
++    await deleteParts(ctx, rows);
++    return storageId;
++  },
++});
++
++export const removeOwnedUploads = mutation({
++  args: { userId: v.string(), limit: v.number() }, returns: v.number(),
++  handler: async (ctx, { userId, limit }) => {
++    const rows = await ctx.db.query("ownedUploads").withIndex("by_user", q => q.eq("userId", userId)).take(Math.min(500, Math.max(1, limit)));
++    await deleteParts(ctx, rows);
++    return rows.length;
++  },
++});
++export const ownedUploadCount = query({
++  args: { userId: v.string(), limit: v.number() }, returns: v.number(),
++  handler: async (ctx, { userId, limit }) => (await ctx.db.query("ownedUploads").withIndex("by_user", q => q.eq("userId", userId)).take(Math.min(1000, Math.max(1, limit)))).length,
++});
++export const expireUploads = mutation({
++  args: { limit: v.number() }, returns: v.number(),
++  handler: async (ctx, { limit }) => {
++    const rows = await ctx.db.query("ownedUploads").withIndex("by_expiresAt", q => q.lte("expiresAt", Date.now())).take(Math.min(500, Math.max(1, limit)));
++    await deleteParts(ctx, rows);
++    return rows.length;
++  },
++});
++
+ export const add = mutation({
+   args: {
+     itemId: v.id("items"),
+@@ -84,6 +175,8 @@
+       }
+     }
+ 
++    const owned = await ctx.db.query("ownedUploads").withIndex("by_storage", q => q.eq("storageId", args.storageId)).unique();
++    if (!owned || owned.userId !== args.userId || owned.uploadId !== undefined || owned.expiresAt <= Date.now()) throw new Error("Upload not found; please upload the file again");
+     const file = await ctx.db.system.get("_storage", args.storageId);
+     if (!file) throw new Error("Upload not found");
+     if (Date.now() - file._creationTime > LIMITS.freshMs) {
+@@ -128,6 +221,7 @@
+     }
+ 
+     await ctx.db.patch("items", args.itemId, { updatedAt: Date.now() });
++    await ctx.db.delete("ownedUploads", owned._id);
+     return await ctx.db.insert("attachments", {
+       itemId: args.itemId,
+       kind: args.kind,
+@@ -209,7 +303,7 @@
+       });
+       if (!isPrivileged(actor)) throw new Error("Unauthorized");
+     }
+-    await ctx.storage.delete(a.storageId);
++    await safeDeleteStoredFile(ctx, a.storageId);
+     await ctx.db.delete("attachments", a._id);
+     if (item) await ctx.db.patch("items", item._id, { updatedAt: Date.now() });
+     return null;
+@@ -227,7 +321,7 @@
+     .withIndex("by_itemId", (q) => q.eq("itemId", itemId))
+     .collect();
+   for (const a of rows) {
+-    await ctx.storage.delete(a.storageId);
++    await safeDeleteStoredFile(ctx, a.storageId);
+     await ctx.db.delete("attachments", a._id);
+   }
+ }
+@@ -246,3 +340,50 @@
+   for (const a of rows) await ctx.db.patch("attachments", a._id, { itemId: toId });
+   if (rows.length) await ctx.db.patch("items", toId, { updatedAt: Date.now() });
+ }
++
++/** Reclaim old raw uploads while retaining every known live file reference. */
++export const collectOrphans = mutation({
++  args: { limit: v.number() }, returns: v.number(),
++  handler: async (ctx, { limit }) => {
++    // Cloud builds are off in Poddle. Keep conditional pipeline files safe too;
++    // if the small bounded inventory is incomplete, remove no file this round.
++    const runs = await ctx.db.query("chefRuns").take(101);
++    if (runs.length > 100) return 0;
++    const retained = new Set<string>();
++    for (const run of runs) {
++      for (const id of [run.frontendArtifact?.storageId, run.diffFileId, run.previewExport?.storageId, ...(run.demoVideos ?? []).map(v => v.storageId)]) {
++        if (id) retained.add(id);
++      }
++    }
++    const cursor = await ctx.db.query("storageGc").withIndex("by_key", q => q.eq("key", "uploads")).unique();
++    const afterTime = cursor?.afterTime ?? 0;
++    const afterId = cursor?.afterId ?? "";
++    const n = Math.min(100, Math.max(1, limit));
++    const rows = await ctx.db.system.query("_storage")
++      .withIndex("by_creation_time", q => q.gte("_creationTime", afterTime).lt("_creationTime", Date.now() - LIMITS.freshMs))
++      .filter(q => q.or(q.gt(q.field("_creationTime"), afterTime), q.gt(q.field("_id"), afterId))).take(n);
++    let removed = 0;
++    for (const row of rows) {
++      const owned = await ctx.db.query("ownedUploads").withIndex("by_storage", q => q.eq("storageId", row._id)).first();
++      const attachment = await ctx.db.query("attachments").withIndex("by_storageId", q => q.eq("storageId", row._id)).first();
++      const screenshot = await ctx.db.query("chefScreenshots").withIndex("by_storageId", q => q.eq("storageId", row._id)).first();
++      if (!owned && !attachment && !screenshot && !retained.has(row._id)) { await safeDeleteStoredFile(ctx, row._id); removed++; }
++    }
++    const last = rows.at(-1);
++    const position = rows.length === n && last ? { afterTime: last._creationTime, afterId: last._id } : { afterTime: 0, afterId: "" };
++    if (cursor) await ctx.db.patch("storageGc", cursor._id, position);
++    else await ctx.db.insert("storageGc", { key: "uploads", ...position });
++    return removed;
++  },
++});
++
++/** Only the host's matching transfer claim may request this bounded abort. */
++export const abortUpload = mutation({
++  args: { userId: v.string(), uploadId: v.string() }, returns: v.number(),
++  handler: async (ctx, { userId, uploadId }) => {
++    const rows = await ctx.db.query("ownedUploads").withIndex("by_upload", q => q.eq("uploadId", uploadId)).take(33);
++    const owned = rows.filter(row => row.userId === userId);
++    await deleteParts(ctx, owned);
++    return owned.length;
++  },
++});
+--- a/src/component/items.ts
++++ b/src/component/items.ts
+@@ -552,12 +552,25 @@
+  * wrap it behind your own admin check. Items merged INTO this one keep their
+  * `mergedInto` pointer (they are already hidden everywhere).
+  */
++/** Delete copies by source request, never by the reviewing admin's createdBy. */
++export const purgeSnapshots = mutation({
++  args: { itemId: v.id("items"), limit: v.number() }, returns: v.number(),
++  handler: async (ctx, { itemId, limit }) => {
++    const rows = await ctx.db.query("chefSnapshots").withIndex("by_itemId", q => q.eq("itemId", itemId)).take(Math.min(500, Math.max(1, limit)));
++    for (const row of rows) await ctx.db.delete("chefSnapshots", row._id);
++    return rows.length;
++  },
++});
++
+ export const remove = mutation({
+   args: { itemId: v.id("items") },
+   returns: v.null(),
+   handler: async (ctx, args) => {
+     const item = await ctx.db.get("items", args.itemId);
+     if (!item) return null;
++    const snapshots = await ctx.db.query("chefSnapshots").withIndex("by_itemId", q => q.eq("itemId", args.itemId)).take(101);
++    if (snapshots.length > 100) throw new Error("Purge snapshot pages before removing this request");
++    for (const snapshot of snapshots) await ctx.db.delete("chefSnapshots", snapshot._id);
+     const bids = await ctx.db
+       .query("bids")
+       .withIndex("by_item_and_user", (q) => q.eq("itemId", args.itemId))
+--- a/src/component/chefSnapshots.ts
++++ b/src/component/chefSnapshots.ts
+@@ -331,10 +331,37 @@
+   handler: async (ctx, args) => {
+     if (!(await isAdminUser(ctx, args.viewer))) return null;
+     const snapshot = await ctx.db.get("chefSnapshots", args.snapshotId);
+-    if (!snapshot) return null;
++    if (!snapshot || !(await ctx.db.get("items", snapshot.itemId))) return null;
+     const attachmentUrls = await Promise.all(
+       snapshot.attachments.map((a) => ctx.storage.getUrl(a.storageId)),
+     );
+     return { snapshot, attachmentUrls };
+   },
+ });
++
++/**
++ * Bounded maintenance for snapshots whose source was removed by older versions. The
++ * place it got to is kept in storageGc rather than stamped on the snapshots that stay:
++ * they are never patched, and an older version of this schema must still accept them.
++ */
++export const purgeOrphans = mutation({
++  args: { limit: v.number() }, returns: v.number(),
++  handler: async (ctx, { limit }) => {
++    const cursor = await ctx.db.query("storageGc").withIndex("by_key", q => q.eq("key", "snapshots")).unique();
++    const afterTime = cursor?.afterTime ?? 0;
++    const afterId = cursor?.afterId ?? "";
++    const n = Math.min(500, Math.max(1, limit));
++    const rows = await ctx.db.query("chefSnapshots")
++      .withIndex("by_creation_time", q => q.gte("_creationTime", afterTime))
++      .filter(q => q.or(q.gt(q.field("_creationTime"), afterTime), q.gt(q.field("_id"), afterId))).take(n);
++    let removed = 0;
++    for (const row of rows) {
++      if (!(await ctx.db.get("items", row.itemId))) { await ctx.db.delete("chefSnapshots", row._id); removed++; }
++    }
++    const last = rows.at(-1);
++    const position = rows.length === n && last ? { afterTime: last._creationTime, afterId: last._id } : { afterTime: 0, afterId: "" };
++    if (cursor) await ctx.db.patch("storageGc", cursor._id, position);
++    else await ctx.db.insert("storageGc", { key: "snapshots", ...position });
++    return removed;
++  },
++});
+--- a/src/component/users.ts
++++ b/src/component/users.ts
+@@ -100,3 +100,58 @@
+     return rows.map((r) => r.userId);
+   },
+ });
++
++/**
++ * Account deletion: what a person leaves on other people's requests (their votes, with the
++ * item's totals adjusted, their notifications and the log lines they wrote, such as answers
++ * to Chef's questions). Their own requests go through items.remove. Their role row stays as a
++ * plain member: deleting it could leave no registered users, which opens build status and
++ * Chef's questions to everyone (access.ts, the client's requireBuildAudience). Bounded per
++ * call; returns how many rows changed.
++ */
++export const removeAccountTraces = mutation({
++  args: { userId: v.string(), limit: v.number() },
++  returns: v.number(),
++  handler: async (ctx, { userId, limit }) => {
++    const budget = Math.min(500, Math.max(1, limit));
++    let changed = 0;
++    const bids = await ctx.db.query("bids").withIndex("by_user", (q) => q.eq("userId", userId)).take(budget);
++    for (const bid of bids) {
++      await ctx.db.delete("bids", bid._id);
++      const item = await ctx.db.get("items", bid.itemId);
++      if (item) {
++        await ctx.db.patch("items", item._id, {
++          totalAmount: Math.max(0, (item.totalAmount ?? 0) - bid.amount),
++          supporterCount: Math.max(0, (item.supporterCount ?? 0) - 1),
++        });
++      }
++    }
++    changed += bids.length;
++    if (changed >= budget) return changed;
++    const notifications = await ctx.db.query("notifications").withIndex("by_user", (q) => q.eq("userId", userId)).take(budget - changed);
++    for (const row of notifications) await ctx.db.delete("notifications", row._id);
++    changed += notifications.length;
++    if (changed >= budget) return changed;
++    const logs = await ctx.db.query("devLogs").withIndex("by_author", (q) => q.eq("authorId", userId)).take(budget - changed);
++    for (const row of logs) await ctx.db.delete("devLogs", row._id);
++    changed += logs.length;
++    if (changed >= budget) return changed;
++    const user = await ctx.db.query("users").withIndex("by_userId", (q) => q.eq("userId", userId)).unique();
++    if (user && user.role !== "member") {
++      await ctx.db.patch("users", user._id, { role: "member" });
++      changed++;
++    }
++    return changed;
++  },
++});
++
++/** Whether account deletion has anything of this person's left outside their own requests. */
++export const hasAccountTraces = query({
++  args: { userId: v.string() },
++  returns: v.boolean(),
++  handler: async (ctx, { userId }) =>
++    (await ctx.db.query("bids").withIndex("by_user", (q) => q.eq("userId", userId)).first()) !== null ||
++    (await ctx.db.query("notifications").withIndex("by_user", (q) => q.eq("userId", userId)).first()) !== null ||
++    (await ctx.db.query("devLogs").withIndex("by_author", (q) => q.eq("authorId", userId)).first()) !== null ||
++    (await ctx.db.query("users").withIndex("by_userId", (q) => q.eq("userId", userId)).unique())?.role === "admin",
++});
+--- a/dist/component/_generated/component.d.ts
++++ b/dist/component/_generated/component.d.ts
+@@ -86,6 +86,14 @@
+         }, Name>;
+     };
+     attachments: {
++        abortUpload: FunctionReference<"mutation", "internal", { userId:string; uploadId:string }, number, Name>;
++        collectOrphans: FunctionReference<"mutation", "internal", { limit:number }, number, Name>;
++        storePart: FunctionReference<"mutation", "internal", { userId:string; uploadId:string; part:number; bytes:ArrayBuffer; expiresAt:number }, null, Name>;
++        compactUpload: FunctionReference<"mutation", "internal", { userId:string; uploadId:string }, boolean, Name>;
++        finishUpload: FunctionReference<"mutation", "internal", { userId:string; uploadId:string; parts:number; contentType:string; expiresAt:number }, string, Name>;
++        removeOwnedUploads: FunctionReference<"mutation", "internal", { userId:string; limit:number }, number, Name>;
++        ownedUploadCount: FunctionReference<"query", "internal", { userId:string; limit:number }, number, Name>;
++        expireUploads: FunctionReference<"mutation", "internal", { limit:number }, number, Name>;
+         add: FunctionReference<"mutation", "internal", {
+             agentKey?: string;
+             itemId: string;
+@@ -3433,6 +3441,7 @@
+         }, null, Name>;
+     };
+     chefSnapshots: {
++        purgeOrphans: FunctionReference<"mutation", "internal", { limit:number }, number, Name>;
+         approve: FunctionReference<"mutation", "internal", {
+             adminUserId: string;
+             contentHash: string;
+@@ -3528,6 +3537,7 @@
+         }, string, Name>;
+     };
+     items: {
++        purgeSnapshots: FunctionReference<"mutation", "internal", { itemId:string; limit:number }, number, Name>;
+         boost: FunctionReference<"mutation", "internal", {
+             amount: number;
+             grantedBy: string;
+@@ -3684,6 +3694,8 @@
+         }, null, Name>;
+     };
+     users: {
++        removeAccountTraces: FunctionReference<"mutation", "internal", { userId:string; limit:number }, number, Name>;
++        hasAccountTraces: FunctionReference<"query", "internal", { userId:string }, boolean, Name>;
+         ensure: FunctionReference<"mutation", "internal", {
+             userId: string;
+         }, {

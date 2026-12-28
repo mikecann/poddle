@@ -11,6 +11,7 @@ flowchart LR
   feedFetch["feedFetch<br/>feedFetches.state"]
   importBatch["importBatch<br/>importBatches.state"]
   importShow["importShow<br/>importQueue.state"]
+  accountDeletion["accountDeletion<br/>accountDeletions.state"]
 ```
 
 ## `feedFetch`, on `feedFetches.state`
@@ -90,8 +91,10 @@ away.
   end note
   [*] --> parsing : START (server)
   parsing --> fetching : PARSED (server) / startWorker
+  parsing --> failed : CANCEL (server) / cancel
   parsing --> failed : FAILED(error) (server) / fail
   parsing --> failed : READ_STALLED after 15 minutes / readStalled
+  fetching --> failed : CANCEL (server) / cancel
   fetching --> fetching : CHECK after 5 minutes [1. madeProgress] / keepGoing
   fetching --> fetching : CHECK after 5 minutes [2. canRestart] / restartWorker
   fetching --> failed : CHECK after 5 minutes [else] / gaveUp
@@ -108,12 +111,14 @@ From `parsing`:
 
 - The clock sends `READ_STALLED` after 15 minutes. 15 minutes since reading began, longer than Convex lets the reading action run: it died.
 - `PARSED (server)` → `fetching`. Every show is staged: the first run of the worker starts fetching their feeds.
+- `CANCEL (server)` → `failed`. Account deletion stops parsing and cancels its read deadline.
 - `FAILED(error) (server)` → `failed`. The file couldn't be read (not an OPML file, or the upload's gone).
 - `READ_STALLED after 15 minutes` → `failed`. Reading stopped part way. The person is asked to import again.
 
 From `fetching`:
 
 - The clock sends `CHECK` after 5 minutes. Every 5 minutes while it's fetching: is it still getting somewhere?
+- `CANCEL (server)` → `failed`. Account deletion stops the import and cancels its worker watchdog.
 - `CHECK after 5 minutes` [1. madeProgress] stays put. It got somewhere since the last check: carry on.
 - `CHECK after 5 minutes` [2. canRestart] stays put. Nothing for 5 minutes, so its worker died: a new run starts where it stopped, and the old one stops at its next step.
 - `CHECK after 5 minutes` [else] → `failed`. Three restarts in a row got nowhere. The person is asked to import again.
@@ -179,3 +184,93 @@ From `fetching`:
 From `fetched`:
 
 - `MATCHED (server)` → `matched`. Every staged episode has been applied. The row is purged straight after.
+
+## `accountDeletion`, on `accountDeletions.state`
+
+Erase a permanently retired account in bounded transactions. Completion requires an empty-store check; dirty passes remain retryable and visible to the admin.
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  state "fenced" as fenced
+  note right of fenced
+The user id is permanently retired. Old
+sessions and delayed jobs cannot touch a
+returning account.
+  end note
+  state "sweeping" as sweeping
+  note right of sweeping
+Remove a bounded page at the recorded
+store cursor. Imports are cancelled
+before their machine rows are purged.
+  end note
+  state "verifying" as verifying
+  note right of verifying
+Verify all personal tables, owned files,
+provider credentials and Chef source
+copies are empty.
+  end note
+  state "stalled" as stalled
+  stalled : error
+  note right of stalled
+Cleanup found remaining data after five
+passes. The cron or an operator can
+retry; this is never a completed
+deletion.
+  end note
+  state "done" as done
+  done : verifiedAt?
+  note right of done
+Every owned store was verified empty.
+Replayed steps and requests return the
+same receipt without writing personal
+data.
+  end note
+  [*] --> fenced : REQUEST (server)
+  fenced --> sweeping : BEGIN (server)
+  fenced --> fenced : CHECK after 10 minutes / resume
+  fenced --> fenced : RESUME (server) / resume
+  sweeping --> sweeping : PROGRESS (server) / schedule
+  sweeping --> verifying : SWEPT (server)
+  sweeping --> sweeping : CHECK after 10 minutes / resume
+  sweeping --> sweeping : RESUME (server) / resume
+  verifying --> done : CLEAN (server) / finish
+  verifying --> sweeping : DIRTY (server) [1. retryAllowed] / nextPass
+  verifying --> stalled : DIRTY (server) [else] / stall
+  verifying --> verifying : CHECK after 10 minutes / resume
+  verifying --> verifying : RESUME (server) / resume
+  stalled --> sweeping : RETRY (server) / retry
+  done --> [*]
+```
+
+How a row is born:
+
+- `REQUEST (server)` → `fenced`. The deletion transaction retired the identity and scrubbed its profile.
+
+From `fenced`:
+
+- The clock sends `CHECK` after 10 minutes. Ten minutes on: restart the recorded cursor if the steps have stopped.
+- `BEGIN (server)` → `sweeping`. Start removing credentials, uploads and personal data.
+- `CHECK after 10 minutes` stays put. Restart the recorded cursor if the steps have stopped, without changing the permanent account fence.
+- `RESUME (server)` stays put. Restart the recorded cursor if the steps have stopped, without changing the permanent account fence.
+
+From `sweeping`:
+
+- The clock sends `CHECK` after 10 minutes. Ten minutes on: restart the recorded cursor if the steps have stopped.
+- `PROGRESS (server)` stays put. A page committed. Continue at its saved cursor.
+- `SWEPT (server)` → `verifying`. Every store was visited. Check the entire ownership inventory again.
+- `CHECK after 10 minutes` stays put. Restart the recorded cursor if the steps have stopped, without changing the permanent account fence.
+- `RESUME (server)` stays put. Restart the recorded cursor if the steps have stopped, without changing the permanent account fence.
+
+From `verifying`:
+
+- The clock sends `CHECK` after 10 minutes. Ten minutes on: restart the recorded cursor if the steps have stopped.
+- `CLEAN (server)` → `done`. All owned stores are empty under the permanent user fence. Record completion once.
+- `DIRTY (server)` [1. retryAllowed] → `sweeping`. Data appeared behind the sweep. Visit every store again.
+- `DIRTY (server)` [else] → `stalled`. Repeated dirty passes need attention. Keep the receipt unfinished and the account fenced.
+- `CHECK after 10 minutes` stays put. Restart the recorded cursor if the steps have stopped, without changing the permanent account fence.
+- `RESUME (server)` stays put. Restart the recorded cursor if the steps have stopped, without changing the permanent account fence.
+
+From `stalled`:
+
+- `RETRY (server)` → `sweeping`. Retry a bounded group of passes from the first ownership store.

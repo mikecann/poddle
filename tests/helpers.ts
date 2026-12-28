@@ -1,3 +1,4 @@
+import { registerCore } from "@convex-dev/auth/test";
 import { readFileSync } from "node:fs";
 import { register as registerStateMachines } from "@convex-dev/state-machines/test";
 import { convexTest } from "convex-test";
@@ -12,6 +13,7 @@ export const MIKE = "mike.cann@gmail.com";
 
 const make = () => {
   const t = convexTest(schema, modules);
+  registerCore(t);
   registerStateMachines(t); // the component, as convex.config.ts installs it
   return t;
 };

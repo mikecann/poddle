@@ -207,7 +207,7 @@ export const retireInbox = internalMutation({
   handler: async (ctx) => {
     let n = 0;
     for (const user of await ctx.db.query("users").collect()) {
-      if (user.mergedInto) continue;
+      if (user.mergedInto || user.deletedAt !== undefined) continue;
       await ctx.scheduler.runAfter(0, internal.migrations.retireInboxFor, { userId: user._id });
       n++;
     }
@@ -232,6 +232,10 @@ export const retireInboxFor = internalMutation({
     isDone: v.boolean(),
   }),
   handler: async (rawCtx, { userId }) => {
+    // They deleted their account between batches: moving more episodes would give it rows again.
+    if (!(await isActiveUser(rawCtx, userId))) {
+      return { moved: 0, cleared: 0, globalRewritten: false, overridesRewritten: 0, overridesCleared: 0, isDone: true };
+    }
     const ctx = asUser(rawCtx, userId);
     const now = Date.now();
     const rules = await retireInboxRules(ctx, now);

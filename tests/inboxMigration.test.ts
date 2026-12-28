@@ -137,6 +137,20 @@ describe("retireInbox", () => {
     expect(await mike.query(api.episodes.inbox, {})).toEqual([]);
   });
 
+  test("a batch still queued when they delete their account gives them nothing back", async () => {
+    const mike = setup();
+    const { episodeIds } = await seedShow(mike, 3);
+    await seedInbox(mike, episodeIds);
+    const userId = await mike.userId();
+    await mike.run(async (ctx) => ctx.db.patch(userId, { deletedAt: NOW }));
+    const rows = () =>
+      mike.run(async (ctx) => ({ queue: await ctx.db.query("queueItems").collect(), states: await ctx.db.query("episodeStates").collect() }));
+    const before = await rows();
+    expect(await mike.run(async (ctx) => ctx.runMutation(internal.migrations.retireInboxFor, { userId }))).toMatchObject({ moved: 0, isDone: true });
+    expect(await rows()).toEqual(before);
+    expect(await mike.run(async (ctx) => ctx.runMutation(internal.migrations.retireInbox, {}))).toBe(0);
+  });
+
   test("sync:changes delivers the moves to the app", async () => {
     const mike = setup();
     const { podcastId } = await seedMike(mike);

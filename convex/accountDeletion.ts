@@ -1,9 +1,11 @@
 import { v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { feedStateFor } from "./feeds";
-import { hasSubscribers } from "./lib/library";
+import { accountDeletion, asMutationCtx, importBatch, importShow, machines, type MachineCtx } from "./machines";
+import { safeDeleteStoredFile, sweepOwnedUploads, sweepUploadTickets } from "./uploads";
+import { hasSubscribers, inAnyLibrary } from "./lib/library";
 
 // Deleting an account (users:deleteAccount). The person is signed out at once
 // (their user row becomes a tombstone, see lib/identity.ts), and their rows go
@@ -15,14 +17,13 @@ import { hasSubscribers } from "./lib/library";
 /** Rows deleted per step. Small rows, so well inside a mutation's limits. */
 export const BATCH = 500;
 /** Steps that haven't run for this long are restarted by the cron. */
-export const STALL_MS = 10 * 60_000;
-/** Extra passes allowed when rows turn up behind the sweep (a feed fanning out mid-delete). */
-const MAX_PASSES = 5;
+export { DELETION_STALL_MS as STALL_MS } from "./lifecycles/accountDeletion";
+import { DELETION_STALL_MS as STALL_MS } from "./lifecycles/accountDeletion";
 
 type Ctx = MutationCtx;
 type UserId = Id<"users">;
 /** Deletes up to `budget` of the person's rows in one stage. Returns how many it deleted. */
-type Sweep = (ctx: Ctx, userId: UserId, budget: number) => Promise<number>;
+type Sweep = (ctx: Ctx, userId: UserId, budget: number, machineCtx: MachineCtx) => Promise<number>;
 
 /**
  * Every personal table, by an index that starts with `userId`. Keep this in
@@ -81,7 +82,12 @@ const plain = (table: PersonalTable): Sweep => async (ctx, userId, budget) => {
  * The stages, in order. Subscriptions go first, so feed fan-out stops adding
  * rows for them; Chef's rows live in its component.
  */
-const SWEEPS: Record<PersonalTable | "chefRequests", Sweep> = {
+const SWEEPS: Record<PersonalTable | "chefRequests" | "chefTraces" | "authCredentials" | "chefUploads", Sweep> = {
+  authCredentials: async (ctx, userId, budget) => await ctx.runMutation(components.auth.accountDeletion.purgeUser, { userId, limit: budget }),
+  uploadTickets: sweepUploadTickets,
+  uploadClaims: plain("uploadClaims"),
+  ownedUploads: sweepOwnedUploads,
+  chefUploads: async (ctx, userId, budget) => await ctx.runMutation(components.feedback.attachments.removeOwnedUploads, { userId, limit: budget }),
   subscriptions: async (ctx, userId, budget) => {
     const rows = await ctx.db
       .query("subscriptions")
@@ -93,6 +99,11 @@ const SWEEPS: Record<PersonalTable | "chefRequests", Sweep> = {
       if (row.subscribed && !(await hasSubscribers(ctx, row.podcastId))) {
         const state = await feedStateFor(ctx, row.podcastId);
         if (state?.active) await ctx.db.patch("feedStates", state._id, { active: false });
+      }
+      // Their "private" switch was all that kept the show off the website.
+      if (row.isPrivate && !(await inAnyLibrary(ctx, row.podcastId))) {
+        const show = await ctx.db.get("podcasts", row.podcastId);
+        if (show && !show.isPrivate) await ctx.db.patch("podcasts", show._id, { isPrivate: true });
       }
     }
     return rows.length;
@@ -117,20 +128,8 @@ const SWEEPS: Record<PersonalTable | "chefRequests", Sweep> = {
   statsAllTime: plain("statsAllTime"),
   exaKeys: plain("exaKeys"),
   suggestions: plain("suggestions"),
-  // Nothing here writes these three yet: the next version does (docs/runbooks/account-deletion-fixes.md).
-  // Swept already, so that putting this version back after that one leaves nobody's file behind.
-  uploadTickets: plain("uploadTickets"),
-  uploadClaims: plain("uploadClaims"),
-  ownedUploads: async (ctx, userId, budget) => {
-    const rows = await ctx.db.query("ownedUploads").withIndex("by_user", (q) => q.eq("userId", userId)).take(budget);
-    for (const row of rows) {
-      if (await ctx.db.system.get("_storage", row.storageId)) await ctx.storage.delete(row.storageId);
-      await ctx.db.delete("ownedUploads", row._id);
-    }
-    return rows.length;
-  },
   // Each import batch's scratch rows (keyed by batch, not person) go before it.
-  importBatches: async (ctx, userId, budget) => {
+  importBatches: async (ctx, userId, budget, machineCtx) => {
     let deleted = 0;
     while (deleted < budget) {
       const batch = await ctx.db
@@ -138,6 +137,9 @@ const SWEEPS: Record<PersonalTable | "chefRequests", Sweep> = {
         .withIndex("by_user_startedAt", (q) => q.eq("userId", userId))
         .first();
       if (!batch) break;
+      if (batch.state.kind === "parsing" || batch.state.kind === "fetching") {
+        await importBatch.send(machineCtx, batch._id, { type: "CANCEL" });
+      }
       const left = budget - deleted;
       const scratch: { _id: Id<"importItems"> | Id<"importQueue"> | Id<"importUpNext"> }[] = await ctx.db
         .query("importItems")
@@ -153,11 +155,15 @@ const SWEEPS: Record<PersonalTable | "chefRequests", Sweep> = {
           ...(await ctx.db.query("importUpNext").withIndex("by_batch", (q) => q.eq("batchId", batch._id)).take(left - scratch.length)),
         );
       }
-      for (const row of scratch) await ctx.db.delete(row._id);
+      for (const row of scratch) {
+        if (ctx.db.normalizeId("importQueue", row._id)) await importShow.purge(machineCtx, row._id as Id<"importQueue">, { force: true });
+        else await ctx.db.delete(row._id);
+      }
       deleted += scratch.length;
       if (deleted >= budget) break;
       // An import step that finds its batch gone stops (overcastImport.ts).
-      await ctx.db.delete("importBatches", batch._id);
+      if (batch.storageId) await safeDeleteStoredFile(ctx, batch.storageId);
+      await importBatch.purge(machineCtx, batch._id);
       deleted++;
     }
     return deleted;
@@ -170,48 +176,73 @@ const SWEEPS: Record<PersonalTable | "chefRequests", Sweep> = {
     while (deleted < budget) {
       const items = await ctx.runQuery(components.feedback.items.listByCreator, {
         userId,
-        limit: Math.min(20, budget - deleted),
+        limit: 1,
       });
       if (items.length === 0) break;
-      for (const item of items) await ctx.runMutation(components.feedback.items.remove, { itemId: item._id });
-      deleted += items.length;
+      for (const item of items) {
+        const snapshots = await ctx.runMutation(components.feedback.items.purgeSnapshots, { itemId: item._id, limit: budget - deleted });
+        deleted += snapshots;
+        if (deleted >= budget) return deleted;
+        await ctx.runMutation(components.feedback.items.remove, { itemId: item._id });
+        deleted++;
+        if (deleted >= budget) return deleted;
+      }
     }
     return deleted;
   },
+  // Chef: what they left on other people's requests (votes, with the request's
+  // totals adjusted, and notifications), then their Chef role row.
+  chefTraces: async (ctx, userId, budget) =>
+    await ctx.runMutation(components.feedback.users.removeAccountTraces, { userId, limit: budget }),
 };
 
 /** The order the stages run in. */
 export const STAGES = Object.keys(SWEEPS) as (keyof typeof SWEEPS)[];
 
-/** The state the next version's machine will find a deletion in. This version goes by `finishedAt`. */
-const inState = (kind: "sweeping" | "done") => ({ state: { kind }, stateTimers: [] });
-
 /**
  * Starts (or restarts) deleting someone's data. Idempotent: an unfinished
  * deletion is picked up again rather than started twice.
  */
-export async function startDeletion(ctx: Ctx, userId: UserId): Promise<Id<"accountDeletions">> {
-  const now = Date.now();
-  const existing = await ctx.db
-    .query("accountDeletions")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .order("desc")
-    .first();
-  if (existing && existing.finishedAt === undefined) {
-    await ctx.scheduler.runAfter(0, internal.accountDeletion.step, { deletionId: existing._id });
-    return existing._id;
-  }
-  const deletionId = await ctx.db.insert("accountDeletions", {
-    ...inState("sweeping"),
-    userId,
-    requestedAt: now,
-    stage: STAGES[0]!,
-    passes: 0,
-    deletedRows: 0,
-    lastStepAt: now,
-  });
-  await ctx.scheduler.runAfter(0, internal.accountDeletion.step, { deletionId });
-  return deletionId;
+export async function startDeletion(ctx: Ctx, userId: UserId, requestId?: string, newRetirement = false): Promise<Id<"accountDeletions">> {
+  return await ctx.runMutation(internal.accountDeletion.request, { userId, requestId, newRetirement });
+}
+
+/** Only users:deleteAccount calls this after fencing and scrubbing the identity. */
+export const request = machines.internalMutation({
+  args: { userId: v.id("users"), requestId: v.optional(v.string()), newRetirement: v.optional(v.boolean()) },
+  returns: v.id("accountDeletions"),
+  handler: async (ctx, { userId, requestId, newRetirement }) => {
+    if ((await ctx.db.get("users", userId))?.deletedAt === undefined) throw new Error("Deletion requires a permanently retired user");
+    const existing = await ctx.db.query("accountDeletions").withIndex("by_user", q => q.eq("userId", userId)).order("desc").first();
+    if (existing && !(newRetirement && existing.state.kind === "done")) {
+      if (requestId) await bindRequest(asMutationCtx(ctx), requestId, existing._id);
+      if (existing.state.kind === "stalled") await accountDeletion.send(ctx, existing._id, { type: "RETRY" });
+      else if (existing.state.kind !== "done") await accountDeletion.send(ctx, existing._id, { type: "RESUME" });
+      return existing._id;
+    }
+    const now = Date.now();
+    const created = await accountDeletion.create(ctx, {
+      userId, requestId, requestedAt: now, stage: STAGES[0]!, passes: 0, deletedRows: 0, lastStepAt: now,
+    }, { type: "REQUEST" });
+    if (created.status !== "done") throw new Error(created.reasons.join(" "));
+    if (requestId) await bindRequest(asMutationCtx(ctx), requestId, created.id);
+    await ctx.scheduler.runAfter(0, internal.accountDeletion.step, { deletionId: created.id });
+    return created.id;
+  },
+});
+
+/** Older widen receipts kept one capability inline; new clients may each add their own. */
+export async function receiptForRequest(ctx: QueryCtx, requestId: string) {
+  const link = await ctx.db.query("deletionRequests").withIndex("by_requestId", q => q.eq("requestId", requestId)).unique();
+  if (link) return await ctx.db.get("accountDeletions", link.deletionId);
+  return await ctx.db.query("accountDeletions").withIndex("by_requestId", q => q.eq("requestId", requestId)).unique();
+}
+
+async function bindRequest(ctx: Ctx, requestId: string, deletionId: Id<"accountDeletions">) {
+  const receipt = await receiptForRequest(ctx, requestId);
+  if (receipt && receipt._id !== deletionId) throw new Error("Use a fresh random deletion request id");
+  const link = await ctx.db.query("deletionRequests").withIndex("by_requestId", q => q.eq("requestId", requestId)).unique();
+  if (!link) await ctx.db.insert("deletionRequests", { requestId, deletionId });
 }
 
 /** Whether anything of theirs is left, in any stage. */
@@ -219,50 +250,54 @@ async function anythingLeft(ctx: Ctx, userId: UserId): Promise<boolean> {
   for (const table of Object.keys(PERSONAL_INDEX) as PersonalTable[]) {
     if ((await firstRows(ctx, table, userId, 1)).length > 0) return true;
   }
+  if (await ctx.runQuery(components.auth.accountDeletion.hasUser, { userId })) return true;
+  if (await ctx.runQuery(components.feedback.attachments.ownedUploadCount, { userId, limit: 1 })) return true;
   const chef = await ctx.runQuery(components.feedback.items.listByCreator, { userId, limit: 1 });
-  return chef.length > 0;
+  if (chef.length > 0) return true;
+  return await ctx.runQuery(components.feedback.users.hasAccountTraces, { userId });
 }
 
 /** One step: up to BATCH rows, across as many stages as that reaches, then the next step. */
-export const step = internalMutation({
+export const step = machines.internalMutation({
   args: { deletionId: v.id("accountDeletions") },
   returns: v.null(),
-  handler: async (ctx, { deletionId }) => {
+  handler: async (machineCtx, { deletionId }) => {
+    const ctx = asMutationCtx(machineCtx);
     const deletion = await ctx.db.get("accountDeletions", deletionId);
-    if (!deletion || deletion.finishedAt !== undefined) return null;
-    const { userId } = deletion;
-    let stageIndex = Math.max(0, STAGES.indexOf(deletion.stage as (typeof STAGES)[number]));
-    let budget = BATCH;
-    let deleted = 0;
-    while (budget > 0 && stageIndex < STAGES.length) {
-      const n = await SWEEPS[STAGES[stageIndex]!](ctx, userId, budget);
-      deleted += n;
-      budget -= n;
-      // Fewer than asked for: this stage is empty.
-      if (budget > 0) stageIndex++;
+    if (!deletion || deletion.state.kind === "done" || deletion.state.kind === "stalled") return null;
+    const user = await ctx.db.get("users", deletion.userId);
+    if (!user || user.deletedAt === undefined) throw new Error("Deletion requires a permanently retired user");
+    if (deletion.state.kind === "fenced") await accountDeletion.send(machineCtx, deletionId, { type: "BEGIN" });
+    if (deletion.state.kind !== "verifying") {
+      let stageIndex = Math.max(0, STAGES.indexOf(deletion.stage as (typeof STAGES)[number]));
+      let budget = BATCH;
+      let deleted = 0;
+      while (budget > 0 && stageIndex < STAGES.length) {
+        const stage = STAGES[stageIndex]!;
+        // Request/snapshot documents can be large. Keep their read budget small,
+        // including repeated parent reads inside the component's remove function.
+        const most = stage === "chefRequests" ? Math.min(budget, 4) : budget;
+        const n = await SWEEPS[stage](ctx, deletion.userId, most, machineCtx);
+        deleted += n; budget -= n;
+        if (n >= most) break;
+        stageIndex++;
+      }
+      await ctx.db.patch("accountDeletions", deletionId, { deletedRows: deletion.deletedRows + deleted, lastStepAt: Date.now() });
+      if (stageIndex < STAGES.length) {
+        await ctx.db.patch("accountDeletions", deletionId, { stage: STAGES[stageIndex]! });
+        await accountDeletion.send(machineCtx, deletionId, { type: "PROGRESS" });
+        return null;
+      }
+      await ctx.db.patch("accountDeletions", deletionId, { passes: deletion.passes + 1 });
+      await accountDeletion.send(machineCtx, deletionId, { type: "SWEPT" });
     }
-    const now = Date.now();
-    const progress = { ...inState("sweeping"), deletedRows: deletion.deletedRows + deleted, lastStepAt: now };
-    if (stageIndex < STAGES.length) {
-      await ctx.db.patch("accountDeletions", deletionId, { ...progress, stage: STAGES[stageIndex]! });
-      await ctx.scheduler.runAfter(0, internal.accountDeletion.step, { deletionId });
-      return null;
-    }
-    // Every stage came up empty. Something written behind the sweep (a feed
-    // fan-out that was already running) gets another pass.
-    if (deletion.passes + 1 < MAX_PASSES && (await anythingLeft(ctx, userId))) {
-      await ctx.db.patch("accountDeletions", deletionId, { ...progress, stage: STAGES[0]!, passes: deletion.passes + 1 });
-      await ctx.scheduler.runAfter(0, internal.accountDeletion.step, { deletionId });
-      return null;
-    }
-    await ctx.db.patch("accountDeletions", deletionId, { ...progress, ...inState("done"), stage: "done", passes: deletion.passes + 1, finishedAt: now });
-    console.log(`Account deletion ${deletionId} finished: ${progress.deletedRows} rows`);
+    await accountDeletion.send(machineCtx, deletionId, { type: await anythingLeft(ctx, deletion.userId) ? "DIRTY" : "CLEAN" });
     return null;
   },
 });
 
 /** Cron, hourly: restarts deletions whose chain of steps stopped (a deploy, an error). */
-export const resumeStalled = internalMutation({
+export const resumeStalled = machines.internalMutation({
   args: {},
   returns: v.number(),
   handler: async (ctx) => {
@@ -271,22 +306,13 @@ export const resumeStalled = internalMutation({
       .withIndex("by_finishedAt_lastStepAt", (q) => q.eq("finishedAt", undefined).lt("lastStepAt", Date.now() - STALL_MS))
       .take(50);
     for (const d of stalled) {
+      if (d.state.kind === "stalled") await accountDeletion.send(ctx, d._id, { type: "RETRY" });
+      else if (d.state.kind !== "done") await accountDeletion.send(ctx, d._id, { type: "RESUME" });
       await ctx.db.patch("accountDeletions", d._id, { lastStepAt: Date.now() });
-      await ctx.scheduler.runAfter(0, internal.accountDeletion.step, { deletionId: d._id });
     }
     return stalled.length;
   },
 });
-
-/** Whether this person's data is still being deleted (they can't sign back in until it's done). */
-export async function deletionInProgress(ctx: Ctx, userId: UserId): Promise<boolean> {
-  const latest = await ctx.db
-    .query("accountDeletions")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .order("desc")
-    .first();
-  return latest !== null && latest.finishedAt === undefined;
-}
 
 /**
  * How many rows someone has left in each personal table (capped at 1000 each),
@@ -304,7 +330,10 @@ export const remaining = internalQuery({
     for (const table of Object.keys(PERSONAL_INDEX) as PersonalTable[]) {
       counts[table] = (await firstRows(ctx, table, userId, 1000)).length;
     }
+    counts.chefUploads = await ctx.runQuery(components.feedback.attachments.ownedUploadCount, { userId, limit: 1000 });
+    counts.authCredentials = Number(await ctx.runQuery(components.auth.accountDeletion.hasUser, { userId }));
     counts.chefRequests = (await ctx.runQuery(components.feedback.items.listByCreator, { userId, limit: 100 })).length;
+    counts.chefTraces = Number(await ctx.runQuery(components.feedback.users.hasAccountTraces, { userId }));
     const latest = await ctx.db
       .query("accountDeletions")
       .withIndex("by_user", (q) => q.eq("userId", userId))

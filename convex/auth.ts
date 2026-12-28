@@ -5,9 +5,10 @@ import { setupAnonymous } from "@convex-dev/auth/methods/anonymous/server";
 import type { SignInComplete, TokenBundle } from "@convex-dev/auth";
 import type { ObjectType, PropertyValidators } from "convex/values";
 import type { RegisteredAction } from "convex/server";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, type Infer, v } from "convex/values";
 import { api, components, internal } from "./_generated/api";
-import { env, mutation, type ActionCtx } from "./_generated/server";
+import { env, mutation, query, type ActionCtx } from "./_generated/server";
+import { activeUser, currentUserId } from "./lib/identity";
 import { testSignInRefusal } from "./lib/testSignIn";
 import { appleName, verifyAppleIdentityToken } from "./lib/appleIdentityToken";
 
@@ -15,7 +16,39 @@ import { appleName, verifyAppleIdentityToken } from "./lib/appleIdentityToken";
 // web sign-in pages, plus a dev-only test sign-in. users.ts makes the users.
 
 const auth = setupConvexAuth({ component: components.auth });
-export const { signOut, refreshSession, isAuthenticated } = auth;
+export const { signOut } = auth;
+
+// The same answer Convex Auth's own refreshSession gives. It doesn't export this.
+const vRefreshed = v.union(
+  v.object({
+    kind: v.literal("rotated"),
+    tokens: v.object({
+      accessToken: v.string(),
+      accessTokenExpiresAt: v.number(),
+      refreshToken: v.string(),
+      refreshTokenExpiresAt: v.number(),
+      userId: v.string(),
+    }),
+  }),
+  v.object({ kind: v.literal("noSession") }),
+);
+
+/** Retired user ids never mint a usable session again, including between sweep pages. */
+export const refreshSession = mutation({
+  args: { refreshToken: v.string() }, returns: vRefreshed,
+  handler: async (ctx, { refreshToken }): Promise<Infer<typeof vRefreshed>> => {
+    const result = await ctx.runMutation(components.auth.public.refresh, { refreshToken, issuer: env.CONVEX_SITE_URL });
+    if (result.kind === "rotated") {
+      const id = ctx.db.normalizeId("users", result.tokens.userId);
+      if (!id || !(await activeUser(ctx, id))) {
+        await ctx.runMutation(components.auth.public.signOut, { refreshToken: result.tokens.refreshToken });
+        return { kind: "noSession" };
+      }
+    }
+    return result;
+  },
+});
+export const isAuthenticated = query({ args: {}, returns: v.boolean(), handler: async ctx => (await currentUserId(ctx)) !== null });
 
 export const { signInAnonymously } = setupAnonymous(auth, {
   component: components.authAnonymous,

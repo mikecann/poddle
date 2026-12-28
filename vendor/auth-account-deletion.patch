@@ -1,0 +1,165 @@
+--- a/dist/component/_generated/component.d.ts
++++ b/dist/component/_generated/component.d.ts
+@@ -19,7 +19,12 @@
+  * ```
+  */
+ export type ComponentApi<Name extends string | undefined = string | undefined> = {
+-    public: {
++    accountDeletion: {
++    purgeUser: FunctionReference<"mutation", "internal", { userId: string; limit: number }, number, Name>;
++    endSessionsBefore: FunctionReference<"mutation", "internal", { userId: string; before: number; limit: number }, number, Name>;
++    hasUser: FunctionReference<"query", "internal", { userId: string }, boolean, Name>;
++  };
++  public: {
+         getUserIdByAccount: FunctionReference<"query", "internal", {
+             provider: string;
+             providerAccountId: string;
+--- a/dist/component/accountDeletion.js
++++ b/dist/component/accountDeletion.js
+@@ -0,0 +1,51 @@
++import { v } from "convex/values";
++import { mutation, query } from "./_generated/server.js";
++async function deleteSession(ctx, sessionId, budget) {
++  const tokens = await ctx.db.query("refreshTokens").withIndex("by_session_state", (q) => q.eq("sessionId", sessionId)).take(budget);
++  for (const token of tokens) await ctx.db.delete("refreshTokens", token._id);
++  if (tokens.length >= budget) return tokens.length;
++  await ctx.db.delete("sessions", sessionId);
++  return tokens.length + 1;
++}
++const purgeUser = mutation({
++  args: { userId: v.string(), limit: v.number() },
++  returns: v.number(),
++  handler: async (ctx, { userId, limit }) => {
++    const budget = Math.max(1, Math.min(500, Math.floor(limit)));
++    let deleted = 0;
++    for (const account of await ctx.db.query("accounts").withIndex("by_user", (q) => q.eq("userId", userId)).take(budget)) {
++      await ctx.db.delete("accounts", account._id);
++      deleted++;
++    }
++    while (deleted < budget) {
++      const session = await ctx.db.query("sessions").withIndex("by_user", (q) => q.eq("userId", userId)).first();
++      if (!session) break;
++      deleted += await deleteSession(ctx, session._id, budget - deleted);
++    }
++    return deleted;
++  }
++});
++const endSessionsBefore = mutation({
++  args: { userId: v.string(), before: v.number(), limit: v.number() },
++  returns: v.number(),
++  handler: async (ctx, { userId, before, limit }) => {
++    const budget = Math.max(1, Math.min(500, Math.floor(limit)));
++    let deleted = 0;
++    while (deleted < budget) {
++      const session = await ctx.db.query("sessions").withIndex("by_user", (q) => q.eq("userId", userId).lt("_creationTime", before)).first();
++      if (!session) break;
++      deleted += await deleteSession(ctx, session._id, budget - deleted);
++    }
++    return deleted;
++  }
++});
++const hasUser = query({
++  args: { userId: v.string() },
++  returns: v.boolean(),
++  handler: async (ctx, { userId }) => await ctx.db.query("accounts").withIndex("by_user", (q) => q.eq("userId", userId)).first() !== null || await ctx.db.query("sessions").withIndex("by_user", (q) => q.eq("userId", userId)).first() !== null
++});
++export {
++  endSessionsBefore,
++  hasUser,
++  purgeUser
++};
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@convex-dev/auth",
+-  "version": "2.0.0-beta.0",
++  "version": "2.0.0-beta.0-poddle.1",
+   "description": "Authentication for Convex",
+   "keywords": [
+     "auth",
+@@ -583,4 +583,4 @@
+     "typecheck": "tsc --noEmit",
+     "version": "(npm whoami || npm login) && vim -c 'normal o' -c 'normal o## '$npm_package_version ../../CHANGELOG.md && prettier -w ../../CHANGELOG.md && git add ../../CHANGELOG.md"
+   }
+-}
+\ No newline at end of file
++}
+--- a/src/component/_generated/component.ts
++++ b/src/component/_generated/component.ts
+@@ -23,7 +23,12 @@
+  */
+ export type ComponentApi<Name extends string | undefined = string | undefined> =
+   {
+-    public: {
++    accountDeletion: {
++    purgeUser: FunctionReference<"mutation", "internal", { userId: string; limit: number }, number, Name>;
++    endSessionsBefore: FunctionReference<"mutation", "internal", { userId: string; before: number; limit: number }, number, Name>;
++    hasUser: FunctionReference<"query", "internal", { userId: string }, boolean, Name>;
++  };
++  public: {
+       getUserIdByAccount: FunctionReference<
+         "query",
+         "internal",
+--- a/src/component/accountDeletion.ts
++++ b/src/component/accountDeletion.ts
+@@ -0,0 +1,59 @@
++import { v } from "convex/values";
++import { mutation, query } from "./_generated/server.js";
++import type { MutationCtx } from "./_generated/server.js";
++import type { Id } from "./_generated/dataModel.js";
++
++/** Deletes a session's refresh tokens and then the session, up to `budget` rows. Returns how many. */
++async function deleteSession(ctx: MutationCtx, sessionId: Id<"sessions">, budget: number): Promise<number> {
++  const tokens = await ctx.db.query("refreshTokens").withIndex("by_session_state", q => q.eq("sessionId", sessionId)).take(budget);
++  for (const token of tokens) await ctx.db.delete("refreshTokens", token._id);
++  if (tokens.length >= budget) return tokens.length;
++  await ctx.db.delete("sessions", sessionId);
++  return tokens.length + 1;
++}
++
++/** App-internal, bounded erasure. The app must fence the user before calling. */
++export const purgeUser = mutation({
++  args: { userId: v.string(), limit: v.number() },
++  returns: v.number(),
++  handler: async (ctx, { userId, limit }) => {
++    const budget = Math.max(1, Math.min(500, Math.floor(limit)));
++    let deleted = 0;
++    // Retire provider bindings first: the next verified sign-in must run createUser.
++    for (const account of await ctx.db.query("accounts").withIndex("by_user", q => q.eq("userId", userId)).take(budget)) {
++      await ctx.db.delete("accounts", account._id);
++      deleted++;
++    }
++    while (deleted < budget) {
++      const session = await ctx.db.query("sessions").withIndex("by_user", q => q.eq("userId", userId)).first();
++      if (!session) break;
++      deleted += await deleteSession(ctx, session._id, budget - deleted);
++    }
++    return deleted;
++  },
++});
++
++/** App-internal, bounded: ends the sessions someone started before `before`. Their provider
++ * bindings and later sessions stay. It's finished when it returns less than `limit`. */
++export const endSessionsBefore = mutation({
++  args: { userId: v.string(), before: v.number(), limit: v.number() },
++  returns: v.number(),
++  handler: async (ctx, { userId, before, limit }) => {
++    const budget = Math.max(1, Math.min(500, Math.floor(limit)));
++    let deleted = 0;
++    while (deleted < budget) {
++      const session = await ctx.db.query("sessions").withIndex("by_user", q => q.eq("userId", userId).lt("_creationTime", before)).first();
++      if (!session) break;
++      deleted += await deleteSession(ctx, session._id, budget - deleted);
++    }
++    return deleted;
++  },
++});
++
++export const hasUser = query({
++  args: { userId: v.string() },
++  returns: v.boolean(),
++  handler: async (ctx, { userId }) =>
++    (await ctx.db.query("accounts").withIndex("by_user", q => q.eq("userId", userId)).first()) !== null ||
++    (await ctx.db.query("sessions").withIndex("by_user", q => q.eq("userId", userId)).first()) !== null,
++});

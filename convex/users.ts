@@ -1,13 +1,13 @@
 import { ConvexError, v } from "convex/values";
 import { vAppleProfile } from "@convex-dev/auth/methods/apple/server";
 import { vGoogleProfile } from "@convex-dev/auth/methods/google/server";
-import { internal } from "./_generated/api";
+import { components, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
-import { deletionInProgress, startDeletion } from "./accountDeletion";
+import { receiptForRequest, startDeletion } from "./accountDeletion";
 import { assertMaySignUp, signUpIsOpen } from "./lib/allowlist";
 import { resolveCaller, vAdmin } from "./lib/auth";
-import { currentUserId, userByEmail } from "./lib/identity";
+import { activeUser, currentUserId, subjectUser, userByEmail } from "./lib/identity";
 import { testSignInRefusal } from "./lib/testSignIn";
 
 const vApple = v.object({ name: v.literal("apple"), accountId: v.string(), profile: vAppleProfile });
@@ -54,7 +54,7 @@ export const signupAlert = internalQuery({
     const ownerEmail = process.env.PODDLE_OWNER_EMAIL?.trim().toLowerCase();
     const owner = ownerEmail ? await userByEmail(ctx, ownerEmail) : null;
     const user = await ctx.db.get(userId);
-    if (!owner || !user || owner._id === userId) return null;
+    if (!owner || !user || user.deletedAt !== undefined || owner._id === userId) return null;
     const everyone = await ctx.db.query("users").collect();
     const total = everyone.filter((u) => !u.mergedInto && u.deletedAt === undefined && !u.isTest).length;
     const firstName = user.name?.trim().split(/\s+/)[0];
@@ -67,7 +67,10 @@ export const signupAlert = internalQuery({
  * Apple only sends the name the first time, so an empty one never wipes a saved one.
  */
 async function saveDetails(ctx: MutationCtx, userId: Id<"users">, details: Details) {
-  await reviveIfDeleted(ctx, userId, details);
+  const original = await ctx.db.get(userId);
+  if (!original || !(await activeUser(ctx, userId))) {
+    throw new ConvexError({ code: "accountDeleting", message: "Your old account is still being deleted. Give it a few minutes and try again." });
+  }
   const user = await ctx.db.get(userId);
   if (user === null) return;
   await ctx.db.patch(userId, {
@@ -75,30 +78,6 @@ async function saveDetails(ctx: MutationCtx, userId: Id<"users">, details: Detai
     email: details.email?.trim().toLowerCase() ?? user.email,
     emailVerified: details.email === undefined ? user.emailVerified : details.emailVerified,
   });
-}
-
-/**
- * Someone who deleted their account is signing in again with the same Apple or
- * Google account. Convex Auth still points that account at their old (emptied)
- * user, so it comes back as a fresh, empty account, as long as they could sign
- * up today and the old data has finished going.
- */
-async function reviveIfDeleted(ctx: MutationCtx, userId: Id<"users">, details: Details) {
-  const user = await ctx.db.get(userId);
-  if (user === null) throw new ConvexError({ code: "unknownUser", message: "That account doesn't exist any more." });
-  const owner = user.mergedInto ? await ctx.db.get(user.mergedInto) : user;
-  const deleted = [...new Set([user, owner])].filter((u) => u != null && u.deletedAt !== undefined) as NonNullable<typeof user>[];
-  if (deleted.length === 0) return;
-  for (const u of deleted) {
-    if (await deletionInProgress(ctx, u._id)) {
-      throw new ConvexError({
-        code: "accountDeleting",
-        message: "Your old account is still being deleted. Give it a few minutes and try again.",
-      });
-    }
-  }
-  assertMaySignUp(details.email, details.emailVerified);
-  for (const u of deleted) await ctx.db.patch(u._id, { deletedAt: undefined });
 }
 
 export { currentUserId };
@@ -197,27 +176,90 @@ export const signUpOpen = query({
  * becomes a tombstone that every session treats as signed out. Their library,
  * queue, history, stats, settings, devices, imports and Chef requests are then
  * deleted in the background (accountDeletion.ts). The app also calls
- * auth:signOut to end its own session. Not on the admin path: only the person
+ * auth:signOut as a best effort; retired credentials can never revive. Not on the admin path: only the person
  * themselves, signed in, can do this.
  */
 export const deleteAccount = mutation({
-  args: {},
+  args: { requestId: v.optional(v.string()), expectedUserId: v.optional(v.id("users")) },
   returns: v.object({ deletionId: v.id("accountDeletions") }),
-  handler: async (ctx) => {
-    const userId = await currentUserId(ctx);
+  handler: async (ctx, { requestId, expectedUserId }) => {
+    if (requestId !== undefined && !/^[a-zA-Z0-9-]{32,128}$/.test(requestId)) {
+      throw new ConvexError({ code: "badRequestId", message: "Use a fresh random deletion request id." });
+    }
+    const subject = await subjectUser(ctx);
+    if (!subject) throw new ConvexError({ code: "unauthenticated", message: "Sign in first" });
+    // Retrying with an access token whose user is already retired returns the same receipt.
+    const owner = subject.mergedInto ? await ctx.db.get("users", subject.mergedInto) : subject;
+    const userId = subject.deletedAt !== undefined || owner?.deletedAt !== undefined ? subject.mergedInto ?? subject._id : await currentUserId(ctx);
     if (userId === null) throw new ConvexError({ code: "unauthenticated", message: "Sign in first" });
+    if (expectedUserId !== undefined && expectedUserId !== userId) {
+      throw new ConvexError({ code: "accountChanged", message: "The signed-in account changed. Please start again." });
+    }
+    if (requestId) {
+      const receipt = await receiptForRequest(ctx, requestId);
+      if (receipt && (receipt.userId !== userId || subject.deletedAt === undefined)) throw new ConvexError({ code: "badRequestId", message: "Use a fresh random deletion request id." });
+    }
     const now = Date.now();
     const scrub = { deletedAt: now, name: undefined, email: undefined, emailVerified: undefined, picture: undefined };
-    await ctx.db.patch(userId, scrub);
-    // Older user rows folded into this one (the same person through another provider).
-    const merged = await ctx.db
-      .query("users")
-      .withIndex("by_mergedInto", (q) => q.eq("mergedInto", userId))
-      .collect();
-    for (const m of merged) await ctx.db.patch(m._id, scrub);
-    // Convex Auth v2 keeps no Apple tokens to revoke (appleRevoke.ts says what's missing).
-    const deletionId = await startDeletion(ctx, userId);
+    if (subject.deletedAt === undefined) {
+      await ctx.db.patch(userId, scrub);
+      // Older provider aliases are fenced and swept too; no retired alias can route to a fresh account.
+      const merged = await ctx.db.query("users").withIndex("by_mergedInto", q => q.eq("mergedInto", userId)).collect();
+      for (const alias of merged) {
+        await ctx.db.patch(alias._id, scrub);
+        await startDeletion(ctx, alias._id, undefined, true);
+        await ctx.runMutation(components.auth.accountDeletion.purgeUser, { userId: alias._id, limit: 100 });
+      }
+    }
+    const deletionId = await startDeletion(ctx, userId, requestId, subject.deletedAt === undefined);
+    // Removing provider bindings makes the next verified sign-in create/link a fresh user.
+    // The refresh wrapper rejects the tombstone even if more sessions need a later page.
+    await ctx.runMutation(components.auth.accountDeletion.purgeUser, { userId, limit: 100 });
     return { deletionId };
+  },
+});
+
+/** A valid old JWT may read only its own deletion status, never personal data. */
+export const accountStatus = query({
+  args: {},
+  returns: v.union(v.null(), v.object({ status: v.union(v.literal("active"), v.literal("deleted")), deletionId: v.optional(v.id("accountDeletions")) })),
+  handler: async ctx => {
+    const user = await subjectUser(ctx);
+    if (!user) return null;
+    const owner = user.mergedInto ? await ctx.db.get(user.mergedInto) : user;
+    if (await activeUser(ctx, user._id)) return { status: "active" as const };
+    if (user.deletedAt === undefined && owner?.deletedAt === undefined) return null;
+    const receipt = await ctx.db.query("accountDeletions").withIndex("by_user", q => q.eq("userId", owner?._id ?? user._id)).order("desc").first();
+    return { status: "deleted" as const, deletionId: receipt?._id };
+  },
+});
+
+/**
+ * Whether a deletion has retired this user id. It needs no session: a phone that was closed at the
+ * time has none that still works, and asks this about the accounts whose files it holds before it
+ * erases them. Says nothing else about the id, and an unknown one is just false.
+ */
+export const isDeleted = query({
+  args: { userId: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { userId }) => {
+    const id = ctx.db.normalizeId("users", userId);
+    const user = id && await ctx.db.get("users", id);
+    if (!user) return false;
+    const owner = user.mergedInto ? await ctx.db.get("users", user.mergedInto) : null;
+    return user.deletedAt !== undefined || owner?.deletedAt !== undefined;
+  },
+});
+
+/** Random capability, persisted by the initiating device before it requests deletion.
+ * Works after JWT expiry; exposes no profile, data, or account lookup by email/id. */
+export const deletionReceipt = query({
+  args: { requestId: v.string() },
+  returns: v.union(v.null(), v.object({ status: v.literal("deleted"), deletionId: v.id("accountDeletions"), userId: v.id("users") })),
+  handler: async (ctx, { requestId }) => {
+    if (!/^[a-zA-Z0-9-]{32,128}$/.test(requestId)) return null;
+    const receipt = await receiptForRequest(ctx, requestId);
+    return receipt ? { status: "deleted" as const, deletionId: receipt._id, userId: receipt.userId } : null;
   },
 });
 

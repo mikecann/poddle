@@ -1,0 +1,26 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,5 +1,6 @@
+ /// <reference types="vite/client" />
+ import { AsyncLocalStorage } from "node:async_hooks";
++import { Buffer } from "node:buffer";
+ import { actionGeneric, anyApi, componentsGeneric, filterApi, getFunctionAddress, httpActionGeneric, internalActionGeneric, internalMutationGeneric, internalQueryGeneric, makeFunctionReference, mutationGeneric, queryGeneric, } from "convex/server";
+ import { CommitTsPlaceholder, compareValues, convexToJson, getConvexSize, getDocumentSize, jsonToConvex, } from "convex/values";
+ import { TransactionMetricsTracker, } from "./transactionMetrics.js";
+@@ -1379,6 +1380,16 @@
+                 const { id } = args;
+                 db.patch("_scheduled_functions", id, { state: { kind: "canceled" } });
+                 return JSON.stringify({});
++            }
++            case "1.0/storageStore": {
++                const blob = new Blob([Buffer.from(args.blob, "base64")], { type: args.contentType ?? "" });
++                const storageId = await getSyscalls().jsSyscall("storage/storeBlob", { blob, options: { sha256: args.sha256 } });
++                return JSON.stringify(storageId);
++            }
++            case "1.0/storageGet": {
++                if (db.get("_storage", args.storageId) === null) return JSON.stringify(null);
++                const blob = await getSyscalls().jsSyscall("storage/getBlob", { storageId: args.storageId });
++                return JSON.stringify(blob === null ? null : { blob: Buffer.from(await blob.arrayBuffer()).toString("base64"), contentType: blob.type || null });
+             }
+             case "1.0/storageDelete": {
+                 const { storageId } = args;

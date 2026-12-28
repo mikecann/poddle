@@ -3,6 +3,7 @@ import { registerStaticRoutes } from "@convex-dev/static-hosting";
 import { api, components } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import { FALLBACK_INDEX_HTML, renderSharePage, type SharePage } from "./lib/meta";
+import { receive, preflight } from "./uploads";
 
 // Convex Auth serves its own routes under /auth, /oauth/apple and /oauth/google
 // (convex.config.ts). These are the app's, and the website (web/) is served from
@@ -10,6 +11,9 @@ import { FALLBACK_INDEX_HTML, renderSharePage, type SharePage } from "./lib/meta
 // catch-all.
 
 const http = httpRouter();
+
+http.route({ pathPrefix: "/uploads/", method: "POST", handler: receive });
+http.route({ pathPrefix: "/uploads/", method: "OPTIONS", handler: preflight });
 
 export const APP_ID = "4DTAZSZL6B.com.mikecann.poddle";
 

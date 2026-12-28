@@ -7,7 +7,7 @@ import {
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { action, mutation, query, type MutationCtx, type QueryCtx } from "../_generated/server";
-import { currentUserId, userByEmail } from "./identity";
+import { activeUser, currentUserId, subjectUser, userByEmail } from "./identity";
 
 /**
  * Every public function is built with one of these wrappers. They put the
@@ -62,7 +62,11 @@ export async function resolveCaller(ctx: QueryCtx, admin: Admin): Promise<Id<"us
     return user._id;
   }
   const userId = await currentUserId(ctx);
-  if (!userId) throw new ConvexError({ code: "unauthenticated", message: "Sign in first" });
+  if (!userId) {
+    const subject = await subjectUser(ctx);
+    if (subject && !(await activeUser(ctx, subject._id))) throw new ConvexError({ code: "accountDeleted", message: "Sign in first. This account was deleted." });
+    throw new ConvexError({ code: "unauthenticated", message: "Sign in first" });
+  }
   return userId;
 }
 

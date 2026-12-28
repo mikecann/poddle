@@ -1,3 +1,4 @@
+import { activeUser } from "./lib/identity";
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
@@ -334,6 +335,7 @@ export const markAllPlayedBatch = internalMutation({
   },
   returns: v.null(),
   handler: async (rawCtx, { userId, podcastId, at, beforePubDate, cutoff, cursor }) => {
+    if (!(await activeUser(rawCtx, userId))) return null;
     const ctx = asUser(rawCtx, userId);
     const page = await ctx.db
       .query("episodes")

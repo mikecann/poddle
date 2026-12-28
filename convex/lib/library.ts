@@ -46,6 +46,15 @@ export async function hasSubscribers(ctx: QueryCtx, podcastId: Id<"podcasts">): 
   return first !== null;
 }
 
+/** Whether a show is in anyone's library, subscribed or not. */
+export async function inAnyLibrary(ctx: QueryCtx, podcastId: Id<"podcasts">): Promise<boolean> {
+  const first = await ctx.db
+    .query("subscriptions")
+    .withIndex("by_podcast_subscribed", (q) => q.eq("podcastId", podcastId))
+    .first();
+  return first !== null;
+}
+
 /** Shared show fields only, without the single-user subscription leftovers. */
 function catalog(p: Doc<"podcasts">) {
   const { subscribed: _s, subscribedAt: _sa, unsubscribedAt: _ua, subscriptionUpdatedAt: _su, ...rest } = p;

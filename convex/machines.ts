@@ -5,6 +5,7 @@ import type { DataModel } from "./_generated/dataModel";
 import { internalMutation, internalQuery, mutation, type MutationCtx } from "./_generated/server";
 // Import the machines from here rather than their own modules: sending needs the
 // catalog, and importing this loads it.
+import { accountDeletion } from "./lifecycles/accountDeletion";
 import { feedFetch } from "./lifecycles/feedFetch";
 import { importBatch } from "./lifecycles/importBatch";
 import { importShow } from "./lifecycles/importShow";
@@ -18,7 +19,7 @@ import schema from "./schema";
 // which carries the library's internal brand. The rest of the app stays on
 // Convex's own builders (and lib/auth.ts's wrappers of them).
 //
-export const machines: Machines<typeof schema> = defineMachines(schema, [feedFetch, importBatch, importShow], {
+export const machines: Machines<typeof schema> = defineMachines(schema, [feedFetch, importBatch, importShow, accountDeletion], {
   mutation,
   internalMutation,
   internalQuery,
@@ -26,7 +27,7 @@ export const machines: Machines<typeof schema> = defineMachines(schema, [feedFet
   component: components.stateMachines,
 });
 
-export { feedFetch, importBatch, importShow };
+export { feedFetch, importBatch, importShow, accountDeletion };
 
 /** A catalog handler's ctx, for the app's helpers that take Convex's MutationCtx. */
 export type MachineCtx = AppCtx<DataModel> & InternalCtx;

@@ -1,0 +1,180 @@
+--- a/dist/browser/sessionManager.d.ts
++++ b/dist/browser/sessionManager.d.ts
+@@ -150,7 +150,7 @@
+     /**
+      * Revoke the current session on the server and clear it locally.
+      */
+-    signOut: () => Promise<void>;
++    signOut: (expectedAccessToken?: string) => Promise<void>;
+     /**
+      * The function handed to Convex's `ConvexProviderWithAuth`.
+      *
+--- a/dist/browser/sessionManager.js
++++ b/dist/browser/sessionManager.js
+@@ -103,8 +103,8 @@
+                         return { kind: "noSession" };
+                 }
+             };
+-            this.#signOutInternal = async () => {
+-                const refreshToken = await this.#currentRefreshToken();
++            this.#signOutInternal = async (capturedRefreshToken) => {
++                const refreshToken = capturedRefreshToken === undefined ? await this.#currentRefreshToken() : capturedRefreshToken;
+                 if (refreshToken !== null)
+                     await authApi.signOut(refreshToken);
+             };
+@@ -262,7 +262,7 @@
+      * SlimTokenBundle} when the refresh token is in a cookie (SSR).
+      */
+     setSession = async (session) => {
+-        await this.#storeFullTokenResult(session);
++        await runWithMutex(this.#lockKey, () => this.#storeFullTokenResult(session));
+     };
+     /**
+      * Run a sign-in completion while reporting `isLoading`. Use it for work
+@@ -286,16 +286,34 @@
+     /**
+      * Revoke the current session on the server and clear it locally.
+      */
+-    signOut = async () => {
+-        try {
+-            await this.#signOutInternal();
++    signOut = async (expectedAccessToken) => {
++        if (expectedAccessToken !== undefined && this.#mode !== "spa") {
++            throw new Error("[convex-auth] Guarded sign-out requires SPA token ownership.");
+         }
+-        catch {
++        const capturedRefreshToken = this.#refreshToken;
++        if (expectedAccessToken !== undefined && !await runWithMutex(this.#lockKey,
++            () => this.#matchesPersistedSession(expectedAccessToken, capturedRefreshToken))) return;
++        try {
++            // Revoke the captured session, never a newer tab's shared token.
++            await this.#signOutInternal(expectedAccessToken === undefined ? undefined : capturedRefreshToken);
++        } catch {
+             // Usually means we were already signed out, which is fine.
+         }
+-        this.#log("signed out, erasing tokens");
+-        await this.#storeTokens(null);
++        const finish = async () => {
++            if (expectedAccessToken !== undefined && !await this.#matchesPersistedSession(expectedAccessToken, capturedRefreshToken)) return;
++            this.#log("signed out, erasing tokens");
++            await this.#storeTokens(null);
++        };
++        if (expectedAccessToken === undefined) await finish();
++        else await runWithMutex(this.#lockKey, finish);
+     };
++    async #matchesPersistedSession(accessToken, refreshToken) {
++        const storedAccessToken = await this.#storage.get(JWT_STORAGE_KEY);
++        const storedRefreshToken = await this.#storage.get(REFRESH_TOKEN_STORAGE_KEY);
++        return this.#accessToken === accessToken && this.#refreshToken === refreshToken
++            && storedAccessToken === accessToken && storedRefreshToken === refreshToken;
++    }
++
+     /**
+      * The function handed to Convex's `ConvexProviderWithAuth`.
+      *
+--- a/dist/react/client.d.ts
++++ b/dist/react/client.d.ts
+@@ -23,7 +23,7 @@
+      */
+     setSession: (session: TokenBundle | SlimTokenBundle) => Promise<void>;
+     /** Sign out: revoke the session on the server and clear it locally. */
+-    signOut: () => Promise<void>;
++    signOut: (expectedAccessToken?: string) => Promise<void>;
+ };
+ export declare const ConvexAuthActionsContext: import("react").Context<ConvexAuthActionsContextType | undefined>;
+ /**
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@convex-dev/auth",
+-  "version": "2.0.0-beta.0-poddle.1",
++  "version": "2.0.0-beta.0-poddle.4",
+   "description": "Authentication for Convex",
+   "keywords": [
+     "auth",
+--- a/src/browser/sessionManager.ts
++++ b/src/browser/sessionManager.ts
+@@ -175,7 +175,7 @@
+   /** Refresh the session, resolving to one of the {@link RefreshOutcome} arms. */
+   readonly #refresh: () => Promise<RefreshOutcome>;
+   /** Revoke the session on the server. */
+-  readonly #signOutInternal: () => Promise<void>;
++  readonly #signOutInternal: (refreshToken?: string | null) => Promise<void>;
+   readonly #storage: NamespacedStorage;
+   readonly #verbose: boolean;
+   readonly #lockKey: string;
+@@ -225,8 +225,8 @@
+             return { kind: "noSession" };
+         }
+       };
+-      this.#signOutInternal = async () => {
+-        const refreshToken = await this.#currentRefreshToken();
++      this.#signOutInternal = async (capturedRefreshToken) => {
++        const refreshToken = capturedRefreshToken === undefined ? await this.#currentRefreshToken() : capturedRefreshToken;
+         if (refreshToken !== null) await authApi.signOut(refreshToken);
+       };
+     } else {
+@@ -405,7 +405,7 @@
+   setSession = async (
+     session: TokenBundle | SlimTokenBundle,
+   ): Promise<void> => {
+-    await this.#storeFullTokenResult(session);
++    await runWithMutex(this.#lockKey, () => this.#storeFullTokenResult(session));
+   };
+ 
+   /**
+@@ -430,16 +430,38 @@
+   /**
+    * Revoke the current session on the server and clear it locally.
+    */
+-  signOut = async (): Promise<void> => {
++  signOut = async (expectedAccessToken?: string): Promise<void> => {
++    if (expectedAccessToken !== undefined && this.#mode !== "spa") {
++      throw new Error("[convex-auth] Guarded sign-out requires SPA token ownership.");
++    }
++    const capturedRefreshToken = this.#refreshToken;
++    if (expectedAccessToken !== undefined && !await runWithMutex(this.#lockKey,
++      () => this.#matchesPersistedSession(expectedAccessToken, capturedRefreshToken))) return;
+     try {
+-      await this.#signOutInternal();
++      // The SPA's captured refresh token belongs to this session. Shared storage
++      // may already contain a different tab's session before its event arrives.
++      await this.#signOutInternal(expectedAccessToken === undefined ? undefined : capturedRefreshToken);
+     } catch {
+       // Usually means we were already signed out, which is fine.
+     }
+-    this.#log("signed out, erasing tokens");
+-    await this.#storeTokens(null);
++    const finish = async () => {
++      if (expectedAccessToken !== undefined && !await this.#matchesPersistedSession(expectedAccessToken, capturedRefreshToken)) return;
++      this.#log("signed out, erasing tokens");
++      await this.#storeTokens(null);
++    };
++    // Sign-in writes and refreshes share this lock. Do not hold it while awaiting
++    // revocation: a new sign-in can finish and the guarded clear then leaves it.
++    if (expectedAccessToken === undefined) await finish();
++    else await runWithMutex(this.#lockKey, finish);
+   };
+ 
++  async #matchesPersistedSession(accessToken: string, refreshToken: string | null): Promise<boolean> {
++    const storedAccessToken = await this.#storage.get(JWT_STORAGE_KEY);
++    const storedRefreshToken = await this.#storage.get(REFRESH_TOKEN_STORAGE_KEY);
++    return this.#accessToken === accessToken && this.#refreshToken === refreshToken
++      && storedAccessToken === accessToken && storedRefreshToken === refreshToken;
++  }
++
+   /**
+    * The function handed to Convex's `ConvexProviderWithAuth`.
+    *
+--- a/src/react/client.tsx
++++ b/src/react/client.tsx
+@@ -57,7 +57,7 @@
+    */
+   setSession: (session: TokenBundle | SlimTokenBundle) => Promise<void>;
+   /** Sign out: revoke the session on the server and clear it locally. */
+-  signOut: () => Promise<void>;
++  signOut: (expectedAccessToken?: string) => Promise<void>;
+ };
+ 
+ export const ConvexAuthActionsContext = createContext<

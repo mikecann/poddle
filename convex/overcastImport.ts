@@ -16,6 +16,8 @@ import { setArchived, setPlayed, setPosition, setStarred, stateFor, userUtcOffse
 import { importBatchView, vImportBatchDoc, vImportBatchRow } from "./lib/validators";
 import { CLAIM_STALE_MS } from "./lifecycles/importShow";
 import { asMutationCtx, importBatch, importShow, machines, type MachineCtx } from "./machines";
+import { activeUser } from "./lib/identity";
+import { claimImportUpload, safeDeleteStoredFile, uploadUrl } from "./uploads";
 
 // Overcast "All data" import (spec §2.2, decisions.md), into the library of
 // whoever started it (the batch's `userId`). Pipeline:
@@ -43,14 +45,11 @@ import { asMutationCtx, importBatch, importShow, machines, type MachineCtx } fro
 /** Another fetch of the feed is running: try again this much later. */
 const BUSY_RETRY_MS = 30_000;
 
-/** How long after uploading the file the import has to start. */
-export const UPLOAD_MAX_AGE_MS = 60 * 60_000;
-
 /** Upload URL for the OPML file (POST the file, then pass the storageId). */
 export const generateUploadUrl = userMutation({
   args: {},
   returns: v.string(),
-  handler: async (ctx) => await ctx.storage.generateUploadUrl(),
+  handler: async (ctx) => await uploadUrl(ctx, ctx.userId, "import"),
 });
 
 const emptyCounts = (): Doc<"importBatches">["counts"] => ({
@@ -87,32 +86,30 @@ export const startOvercastImport = userMutation({
   handler: async (ctx, { storageId, opml, assumedSpeed }) => {
     if (!storageId === !opml) throw new Error("Pass storageId or opml");
     if (!(assumedSpeed >= 0.5 && assumedSpeed <= 3)) throw new Error("assumedSpeed must be between 0.5 and 3");
-    // The app uploads and starts in one go. An id is all it takes to read a file, so one
-    // from longer ago (someone else's that leaked, say) isn't imported into this library.
-    if (storageId) {
-      const file = await ctx.db.system.get("_storage", storageId);
-      if (!file || Date.now() - file._creationTime > UPLOAD_MAX_AGE_MS) throw new Error("That upload has expired. Choose the file again.");
-    }
+    // Theirs, and from the last hour: the app uploads and starts in one go.
+    if (storageId) await claimImportUpload(ctx, ctx.userId, storageId);
+    // Text becomes a file too: a job's arguments can be read for a week, whatever happens to the account.
+    const file = storageId ?? (await ctx.storage.store(new Blob([opml!], { type: "text/xml" })));
     // The batch is born by importBatch's START, a server event, so through an internal mutation.
-    const batchId: Id<"importBatches"> = await ctx.runMutation(internal.overcastImport.createBatch, { userId: ctx.userId, storageId, opml, assumedSpeed });
+    const batchId: Id<"importBatches"> = await ctx.runMutation(internal.overcastImport.createBatch, { userId: ctx.userId, storageId: file, assumedSpeed });
     return batchId;
   },
 });
 
 export const createBatch = machines.internalMutation({
-  args: { userId: v.id("users"), storageId: v.optional(v.id("_storage")), opml: v.optional(v.string()), assumedSpeed: v.number() },
+  args: { userId: v.id("users"), storageId: v.id("_storage"), assumedSpeed: v.number() },
   returns: v.id("importBatches"),
-  handler: async (ctx, { userId, storageId, opml, assumedSpeed }) => {
+  handler: async (ctx, { userId, storageId, assumedSpeed }) => {
     const now = Date.now();
     const created = await importBatch.create(
       ctx,
-      { userId, source: "overcast", assumedSpeed, startedAt: now, counts: emptyCounts(), playlists: [], updatedAt: now },
+      { userId, source: "overcast", storageId, assumedSpeed, startedAt: now, counts: emptyCounts(), playlists: [], updatedAt: now },
       { type: "START" },
     );
     if (created.status !== "done") throw new Error(created.reasons.join(" "));
     // The row has to exist before the reading can be scheduled for it, so it's
-    // here rather than in START's effect. The file's text stays out of history.
-    await ctx.scheduler.runAfter(0, internal.importActions.parse, { batchId: created.id, storageId, opml });
+    // here rather than in START's effect.
+    await ctx.scheduler.runAfter(0, internal.importActions.parse, { batchId: created.id, storageId });
     return created.id;
   },
 });
@@ -143,7 +140,7 @@ export const latestImport = userQuery({
 /** The batch and a ctx acting as its owner. */
 async function batchCtx(ctx: MutationCtx, batchId: Id<"importBatches">) {
   const batch = await ctx.db.get("importBatches", batchId);
-  if (!batch?.userId) return null;
+  if (!batch?.userId || !(await activeUser(ctx, batch.userId))) return null;
   return { batch, ctx: asUser(ctx, batch.userId) };
 }
 
@@ -152,7 +149,10 @@ async function batchCtx(ctx: MutationCtx, batchId: Id<"importBatches">) {
 export const getBatch = internalQuery({
   args: { batchId: v.id("importBatches") },
   returns: v.union(vImportBatchRow, v.null()),
-  handler: async (ctx, { batchId }) => await ctx.db.get("importBatches", batchId),
+  handler: async (ctx, { batchId }) => {
+    const batch = await ctx.db.get("importBatches", batchId);
+    return batch?.userId && (await activeUser(ctx, batch.userId)) ? batch : null;
+  },
 });
 
 type Counts = Doc<"importBatches">["counts"];
@@ -399,6 +399,11 @@ export const discardScratch = machines.internalMutation({
     const ctx = asMutationCtx(machineCtx);
     const batch = await ctx.db.get("importBatches", batchId);
     if (batch && batch.state.kind !== "failed") return null;
+    // A killed parser cannot run finally. Its READ_STALLED failure owns source cleanup too.
+    if (batch?.storageId) {
+      await safeDeleteStoredFile(ctx, batch.storageId);
+      await ctx.db.patch("importBatches", batchId, { storageId: undefined });
+    }
     const shows = await ctx.db.query("importQueue").withIndex("by_batch_state", (q) => q.eq("batchId", batchId)).take(SCRATCH_PAGE);
     for (const row of shows) await importShow.purge(machineCtx, row._id, { force: true });
     const rows: { _id: Id<"importItems"> | Id<"importUpNext"> }[] = [
@@ -431,7 +436,8 @@ export const claimFetches = machines.internalMutation({
   }),
   handler: async (machineCtx, { batchId, count, worker }) => {
     const ctx = asMutationCtx(machineCtx);
-    if (!isCurrent(await ctx.db.get("importBatches", batchId), worker)) return { stale: true, rows: [] };
+    const owned = await batchCtx(ctx, batchId);
+    if (!owned || !isCurrent(owned.batch, worker)) return { stale: true, rows: [] };
     const now = Date.now();
     const inState = (kind: "waiting" | "fetching") =>
       ctx.db.query("importQueue").withIndex("by_batch_state", (q) => q.eq("batchId", batchId).eq("state.kind", kind)).collect();
@@ -470,8 +476,9 @@ export const feedFetched = machines.internalMutation({
   handler: async (machineCtx, { batchId, rowId, claimedAt, ok, status, error }) => {
     const ctx = asMutationCtx(machineCtx);
     const row = await ctx.db.get("importQueue", rowId);
-    const batch = await ctx.db.get("importBatches", batchId);
-    if (!row || batch?.state.kind !== "fetching") return null;
+    const owned = await batchCtx(ctx, batchId);
+    if (!row || owned?.batch.state.kind !== "fetching") return null;
+    const { batch } = owned;
     const episodes = await ctx.db
       .query("episodes")
       .withIndex("by_podcast_pubDate", (q) => q.eq("podcastId", row.podcastId))
@@ -514,8 +521,9 @@ export const feedBusy = machines.internalMutation({
   handler: async (machineCtx, { batchId, rowId, claimedAt }) => {
     const ctx = asMutationCtx(machineCtx);
     const row = await ctx.db.get("importQueue", rowId);
-    const batch = await ctx.db.get("importBatches", batchId);
-    if (!row || batch?.state.kind !== "fetching") return null;
+    const owned = await batchCtx(ctx, batchId);
+    if (!row || owned?.batch.state.kind !== "fetching") return null;
+    const { batch } = owned;
     const busy = await importShow.send(machineCtx, rowId, { type: "BUSY", claimedAt, retryAt: Date.now() + BUSY_RETRY_MS });
     if (busy.status !== "done") return null;
     const gaveUp = busy.to === "fetched";
@@ -551,8 +559,9 @@ export const claimMatches = machines.internalMutation({
   returns: v.array(vMatchRow),
   handler: async (machineCtx, { batchId, count }) => {
     const ctx = asMutationCtx(machineCtx);
-    const batch = await ctx.db.get("importBatches", batchId);
-    if (batch?.state.kind !== "fetching") return [];
+    const owned = await batchCtx(ctx, batchId);
+    if (owned?.batch.state.kind !== "fetching") return [];
+    const { batch } = owned;
     const pending = () =>
       ctx.db.query("importQueue").withIndex("by_batch_state", (q) => q.eq("batchId", batchId).eq("state.kind", "fetched"));
     if (batch.medianDuration === undefined) {

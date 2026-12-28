@@ -55,6 +55,7 @@ export function decryptKey(stored: string): string {
 }
 
 class ExaError extends Error {}
+class RefreshCancelled extends Error {}
 
 type ExaResult = { url: string; title?: string; text?: string; image?: string };
 
@@ -74,9 +75,10 @@ const search = (key: string, query: string, numResults: number, startPublishedDa
   exa(key, "/search", { query, includeDomains: PODCASTS, numResults, startPublishedDate, contents: { text: { maxCharacters: 500 } } });
 
 /** Apple's top shows, best place across countries. It's only a nudge, so failing just means no nudge. */
-async function chartPositions(): Promise<Map<number, number>> {
+async function chartPositions(check: () => Promise<void>): Promise<Map<number, number>> {
   const positions = new Map<number, number>();
   for (const country of CHART_COUNTRIES) {
+    await check();
     try {
       // 50 is the most Apple's feed reliably gives: 100 and 200 answered 5xx when tried.
       const res = await fetchWithTimeout(`https://rss.marketingtools.apple.com/api/v2/${country}/podcasts/top/50/podcasts.json`, {}, 10_000);
@@ -92,7 +94,12 @@ async function chartPositions(): Promise<Map<number, number>> {
   return positions;
 }
 
-async function pickFor(ctx: ActionCtx, userId: Id<"users">, key: string): Promise<Suggestion[]> {
+async function pickFor(ctx: ActionCtx, userId: Id<"users">, key: string, refreshId: string): Promise<Suggestion[]> {
+  const check = async () => {
+    if (!(await ctx.runQuery(internal.suggestions.refreshAllowed, { userId, refreshId }))) throw new RefreshCancelled();
+  };
+  const checkedSearch = async (...args: Parameters<typeof search>) => { await check(); return await search(...args); };
+  await check();
   const now = Date.now();
   const seeds: Seed[] = await ctx.runQuery(internal.suggestions.seedsFor, { userId });
   if (seeds.length === 0) return [];
@@ -115,14 +122,14 @@ async function pickFor(ctx: ActionCtx, userId: Id<"users">, key: string): Promis
   // Same topic.
   for (const [i, seed] of seeds.entries()) {
     const query = seed.why === "follows" ? `podcast episodes like ${seed.title}` : `podcast episodes about: ${seed.title}`;
-    collect(await search(key, query, 10, since), i, reasonFor(seed));
+    collect(await checkedSearch(key, query, 10, since), i, reasonFor(seed));
   }
 
   // Same guest on other shows. Poddle doesn't know who's on an episode, but Exa's copy of it does.
   const guests: { name: string; seedIndex: number }[] = [];
   for (const [i, seed] of seeds.slice(0, GUEST_LOOKUPS).entries()) {
     if (seed.why === "follows" || guests.length >= MAX_GUESTS) continue;
-    const hits = await search(key, `${seed.showTitle}: ${seed.title}`, 3);
+    const hits = await checkedSearch(key, `${seed.showTitle}: ${seed.title}`, 3);
     // The episode they heard, not just its show: the show's other episodes have other guests, and
     // "who you heard on" has to be true.
     const same = hits.find((h) => h.title && sameTitle(h.title, seed.title));
@@ -130,12 +137,13 @@ async function pickFor(ctx: ActionCtx, userId: Id<"users">, key: string): Promis
     if (name) guests.push({ name, seedIndex: i });
   }
   for (const { name, seedIndex } of guests) {
-    collect(await search(key, `podcast interview with ${name}`, 10, since), seedIndex, reasonFor(seeds[seedIndex]!, name), name);
+    collect(await checkedSearch(key, `podcast interview with ${name}`, 10, since), seedIndex, reasonFor(seeds[seedIndex]!, name), name);
   }
 
   // Each show's page has the feed that opens the episode.
   const best = [...candidates.values()].sort((a, b) => b.score - a.score).slice(0, SHOWS_TO_RESOLVE);
   const showUrls = [...new Set(best.flatMap((c) => c.header.showUrl ?? []))];
+  await check();
   const pages = showUrls.length ? await exa(key, "/contents", { urls: showUrls, text: { maxCharacters: 500 } }) : [];
   const shows = new Map(pages.map((p) => [p.url, parseShowPage(p.text ?? "")]));
 
@@ -146,7 +154,7 @@ async function pickFor(ctx: ActionCtx, userId: Id<"users">, key: string): Promis
   const matches = await ctx.runQuery(internal.directoryCache.libraryMatches, { userId, feedUrls: withFeeds.map((c) => c.feedUrl) });
   const followed = new Set(matches.filter((m) => m.subscribed).map((m) => m.feedUrl));
   const followedTitles = new Set<string>(await ctx.runQuery(internal.suggestions.followedShowTitles, { userId }));
-  const chart = await chartPositions();
+  const chart = await chartPositions(check);
 
   const ranked = withFeeds
     .filter(({ c, feedUrl }) => !followed.has(feedUrl) && !followedTitles.has(c.header.showTitle!.trim().toLowerCase()))
@@ -184,9 +192,10 @@ export const refreshFor = internalAction({
     const refreshId = args.refreshId ?? (await ctx.runMutation(internal.suggestions.startRefresh, { userId, onlyIfDue: args.onlyIfDue }));
     if (!refreshId) return null;
     try {
-      const picks = await pickFor(ctx, userId, decryptKey(stored));
+      const picks = await pickFor(ctx, userId, decryptKey(stored), refreshId);
       await ctx.runMutation(internal.suggestions.finishRefresh, { userId, refreshId, picks });
     } catch (e) {
+      if (e instanceof RefreshCancelled) return null;
       // Never log the error's detail: a request can carry the key.
       console.warn(`[suggestions] refresh failed: ${e instanceof ExaError ? e.message : "unexpected"}`);
       const error = e instanceof ExaError ? e.message : "Couldn't get suggestions right now. We'll try again tomorrow.";

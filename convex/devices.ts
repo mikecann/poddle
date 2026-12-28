@@ -1,3 +1,4 @@
+import { activeUser } from "./lib/identity";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -62,6 +63,7 @@ export const pushTargets = internalQuery({
   args: { userId: v.id("users") },
   returns: v.array(v.object({ token: v.string(), environment: v.optional(v.union(v.literal("sandbox"), v.literal("production"))) })),
   handler: async (ctx, { userId }) => {
+    if (!(await activeUser(ctx, userId))) return [];
     const devices = await ctx.db
       .query("devices")
       .withIndex("by_user_updatedAt", (q) => q.eq("userId", userId))

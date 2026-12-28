@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { env, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { scheduleSyncWake } from "./devices";
+import { activeUser } from "./lib/identity";
 import { asUser, type UserMutationCtx } from "./lib/auth";
 import { datedAt, FUTURE_SLACK, upsertEpisode, vIncomingEpisode, vIngestMode } from "./lib/ingest";
 import { trimToKeepLatest } from "./lib/keepLatest";
@@ -274,6 +275,7 @@ export const ingestEpisodes = internalMutation({
     // Each subscriber gets the new episodes their way, and alerts on their own devices.
     const ruled = new Set<Id<"episodes">>();
     for (const userId of subscribers) {
+      if (!(await activeUser(ctx, userId))) continue;
       const userCtx = asUser(ctx, userId);
       const settings = await resolvedSettingsFor(userCtx, a.podcastId);
       let landed = false;

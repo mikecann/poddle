@@ -225,7 +225,7 @@ describe("Overcast import", () => {
 
 // The import runs as a chain of scheduled actions (importActions.processBatch).
 // These cover what happens when that chain is interrupted or races something.
-describe("Overcast import, when things go wrong", () => {
+describe("Overcast import, when things go wrong", { timeout: 60_000 }, () => {
   const MIN = 60_000;
   const TTW = "https://feeds.example.com/techtalk.xml";
 
@@ -461,39 +461,84 @@ describe("Overcast import, when things go wrong", () => {
 });
 
 describe("the uploaded file", () => {
+  beforeEach(() => void vi.stubEnv("CONVEX_SITE_URL", "http://127.0.0.1:3451"));
+  afterEach(() => void vi.unstubAllEnvs());
+
+  /** Uploads a file as the app does: asks for a URL, then posts the file to it. */
+  async function upload(t: T, text = fixture("overcast-all-data.opml")) {
+    const url = await t.mutation(api.overcastImport.generateUploadUrl, {});
+    const response = await t.raw.fetch(new URL(url).pathname, { method: "POST", headers: { "Content-Type": "text/xml" }, body: text });
+    return ((await response.json()) as { storageId: Id<"_storage"> }).storageId;
+  }
+  const isStored = async (t: T, storageId: Id<"_storage">) => await t.run(async (ctx) => (await ctx.storage.get(storageId)) !== null);
+
   test("a failed import's upload is deleted, so nobody can import it later", async () => {
     const t = setup();
-    const storageId = await t.run((ctx) => ctx.storage.store(new Blob(["not an opml file"])));
+    const storageId = await upload(t, "not an opml file");
     const batchId = await t.mutation(api.overcastImport.startOvercastImport, { storageId, assumedSpeed: 1 });
     await drain(t);
     expect((await t.query(api.overcastImport.getImport, { batchId }))?.status).toBe("failed");
-    expect(await t.run(async (ctx) => (await ctx.storage.get(storageId)) === null)).toBe(true);
+    expect(await isStored(t, storageId)).toBe(false);
   });
 
   test("an upload from more than an hour ago isn't imported", async () => {
     const t = setup();
-    const storageId = await t.run((ctx) => ctx.storage.store(new Blob([fixture("overcast-all-data.opml")])));
+    const storageId = await upload(t);
     vi.setSystemTime(NOW + 61 * 60_000);
+    await expect(t.mutation(api.overcastImport.startOvercastImport, { storageId, assumedSpeed: 1 })).rejects.toThrow(/expired/);
+  });
+
+  test("someone else's upload isn't imported, however fresh, and stays theirs to import", async () => {
+    const t = setup();
+    const storageId = await upload(t);
     await expect(
       t.as("someone-else@example.com").mutation(api.overcastImport.startOvercastImport, { storageId, assumedSpeed: 1 }),
     ).rejects.toThrow(/expired/);
+    await t.mutation(api.overcastImport.startOvercastImport, { storageId, assumedSpeed: 1 });
   });
 
   test("an upload and pasted text together are refused, so nobody's upload can be deleted unread", async () => {
     const t = setup();
-    const storageId = await t.run((ctx) => ctx.storage.store(new Blob([fixture("overcast-all-data.opml")])));
+    const storageId = await upload(t);
     await expect(
       t.as("someone-else@example.com").mutation(api.overcastImport.startOvercastImport, { storageId, opml: "x", assumedSpeed: 1 }),
     ).rejects.toThrow(/storageId or opml/);
-    expect(await t.run(async (ctx) => (await ctx.storage.get(storageId)) !== null)).toBe(true);
+    expect(await isStored(t, storageId)).toBe(true);
   });
 
   test("a fresh upload imports and is deleted afterwards", async () => {
     const t = setup();
-    const storageId = await t.run((ctx) => ctx.storage.store(new Blob([fixture("overcast-all-data.opml")])));
+    const storageId = await upload(t);
     const batchId = await t.mutation(api.overcastImport.startOvercastImport, { storageId, assumedSpeed: 1 });
     await drain(t);
     expect((await t.query(api.overcastImport.getImport, { batchId }))?.status).toBe("done");
-    expect(await t.run(async (ctx) => (await ctx.storage.get(storageId)) === null)).toBe(true);
+    expect(await isStored(t, storageId)).toBe(false);
+  });
+
+  test("pasted text is held as a file until it's read, not in a job's arguments, which can be read for a week", async () => {
+    const t = setup();
+    const files = async () => (await t.run((ctx) => ctx.db.system.query("_storage").collect())).length;
+    const batchId = await t.mutation(api.overcastImport.startOvercastImport, { opml: fixture("overcast-all-data.opml"), assumedSpeed: 1 });
+    const jobs = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+    expect(jobs.some((job) => job.name.includes("importActions"))).toBe(true);
+    expect(JSON.stringify(jobs)).not.toContain("<opml");
+    expect(await files()).toBe(1);
+    await drain(t);
+    expect((await t.query(api.overcastImport.getImport, { batchId }))?.status).toBe("done");
+    expect(await files()).toBe(0);
+  });
+
+  test("an upload is deleted once it's read, before the rest of the import", async () => {
+    const t = setup();
+    // More shows than fit in one page, so the parser pauses part way through staging them.
+    const shows = Array.from({ length: 26 }, (_, i) => `<outline type="rss" title="Show ${i}" xmlUrl="https://feeds.example.com/${i}.xml" subscribed="1"/>`);
+    const storageId = await upload(t, `<opml version="1.0"><body><outline text="feeds">${shows.join("")}</outline></body></opml>`);
+    const batchId = await t.mutation(api.overcastImport.startOvercastImport, { storageId, assumedSpeed: 1 });
+    await vi.advanceTimersByTimeAsync(1);
+    const progress = async () => (await t.query(api.overcastImport.getImport, { batchId }))!;
+    for (let i = 0; i < 1000 && (await progress()).counts.podcasts === 0; i++);
+    expect(await progress()).toMatchObject({ status: "parsing", counts: { podcasts: 25 } });
+    expect(await isStored(t, storageId)).toBe(false);
+    await drain(t);
   });
 });

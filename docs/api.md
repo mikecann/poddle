@@ -5,7 +5,7 @@ The contract between the Convex backend (`convex/`) and the Swift app (`Packages
 ## Calling convention
 
 - Functions are addressed as `"module:function"`, e.g. `"queue:add"`.
-- **Every public function acts for the signed-in caller** (Convex Auth, see [Accounts and sign-in](#accounts-and-sign-in)). Send the access token as the client's auth token; there's no token arg. Not signed in (or a session for a user that no longer exists) throws a `ConvexError` `{ code: "unauthenticated", message }`.
+- **Every public function acts for the signed-in caller** (Convex Auth, see [Accounts and sign-in](#accounts-and-sign-in)). Send the access token as the client's auth token; there's no token arg. Not signed in (or a session for a user that no longer exists) throws a `ConvexError` `{ code: "unauthenticated", message }`; a verified token for a deleted user throws `accountDeleted`.
 - **Admin path for scripts:** any public function also takes an optional `admin: { token, email }`. The token is compared in constant time with `PODDLE_API_TOKEN` and the call acts as the user with that email. Wrong token: `{ code: "unauthorized" }`; none set on the server: `{ code: "unconfigured" }`; no such user: `{ code: "unknownUser" }`. The app never sends it.
 - Everything a function reads or writes is the caller's: their subscriptions, episode state, queue, settings, sessions, stats, imports and devices. Shows and episodes are shared catalog data, the same for everyone.
 - Other failures throw a plain `Error` (e.g. `"Episode … not found"`), which the client sees as a server error.
@@ -52,7 +52,7 @@ Convex Auth's components refuse to deploy unless every provider variable has a v
 
 ## Accounts and sign-in
 
-Convex Auth v2 (`@convex-dev/auth` 2.0.0-beta.0): `convex/convex.config.ts`, `convex/auth.ts`, `convex/users.ts`, `convex/http.ts`.
+Convex Auth v2 (`@convex-dev/auth` 2.0.0-beta.0 with the vendored deletion extension, `vendor/README.md`): `convex/convex.config.ts`, `convex/auth.ts`, `convex/users.ts`, `convex/http.ts`.
 
 | Function | Kind | Args | Returns / behaviour |
 |---|---|---|---|
@@ -64,14 +64,19 @@ Convex Auth v2 (`@convex-dev/auth` 2.0.0-beta.0): `convex/convex.config.ts`, `co
 | `auth:signInForTesting` | mutation | `email?` | Dev only (`PODDLE_TEST_SIGNIN=1`). Signs in as the user with that email, making a test user if there isn't one and that email could sign up (otherwise `ConvexError { code: "inviteOnly" }`, as with Apple and Google); without an email, a fresh test user. Same result shape as `complete…`. Refused with `{ code: "testSignInDisabled" }` everywhere else, including direct `auth:signInAnonymously` calls. |
 | `users:me` | query | – | `{ userId, name, email, picture } \| null` |
 | `users:signUpOpen` | query | – | `Bool`: whether anyone with a verified Apple or Google email can make an account (`PODDLE_OPEN_SIGNUP=1`). |
-| `users:deleteAccount` | mutation | – | `{ deletionId }`. Deletes the caller's account (App Store Guideline 5.1.1(v)); signed in only, no admin path. See "Deleting an account" below. Then call `auth:signOut` to end this device's session. |
+| `users:deleteAccount` | mutation | `requestId?: String` (random capability, 32–128 characters), `expectedUserId?: Id<users>` | `{ deletionId }`. Deletes the caller's account (App Store Guideline 5.1.1(v)); signed in only, no admin path. An expected owner prevents a queued request deleting a newly signed-in account. Retries return the same receipt and each device can bind its own capability. See "Deleting an account" below. Then call `auth:signOut` to end this device's session. |
+| `users:accountStatus` | query | – | `{ status: "active" \| "deleted", deletionId? } \| null`. Reads only the authenticated raw subject's lifecycle, including a tombstone; no personal data. |
+| `users:isDeleted` | query | `userId: String` | `Bool`: whether a deletion has retired this raw user id, or the account it was merged into. No sign-in required, because a phone that was closed at the time has none left that works: it asks about each account whose files it still holds, and erases them. An unknown id is `false`. |
+| `users:deletionReceipt` | query | `requestId` | `{ status: "deleted", deletionId, userId } \| null`. The initiating device's random capability reconciles a lost response after JWT expiry. No sign-in required; no lookup by email or user id. |
 
 - **One person, two providers:** Apple and Google with the same verified email land in the same user (`existingUser` in `users.ts`). Apple's "Hide my email" relay addresses are different emails, so they don't match (and aren't on the allowlist).
 - **Who can sign up:** one gate, `convex/lib/allowlist.ts`, called only when a new user would be made (or a deleted one comes back). With `PODDLE_OPEN_SIGNUP=1` (exactly `"1"`), anyone with a verified Apple or Google email; otherwise only the emails in `PODDLE_ALLOWED_EMAILS`, and everyone else gets `ConvexError { code: "inviteOnly", message: "Poddle is invite-only for now." }`.
-- **Deleting an account** (`users:deleteAccount`): the user row loses its name, email and photo and gets `deletedAt`, which `currentUserId` treats as signed out, so every session the person has stops working at once (calls throw `unauthenticated`, `users:me` returns null). Their rows in every personal table, their import batches with their scratch rows, and their Chef requests (with screenshots, voice notes, votes on them and notifications) are then deleted in the background, a few hundred per step (`convex/accountDeletion.ts`, progress in `accountDeletions`, restarted hourly by a cron if a step chain stops). Shared shows and episodes stay; a feed nobody subscribes to any more stops being polled.
-  - The user row stays as an empty tombstone because Convex Auth v2 has no API to delete its accounts or sessions: its account rows keep pointing at that id. Signing in again with the same Apple or Google account brings the tombstone back as a fresh, empty account, if they could sign up today; while the old data is still being deleted that sign-in fails with `ConvexError { code: "accountDeleting" }`.
+- **Deleting an account** (`users:deleteAccount`): the user row loses its name, email and photo and gets `deletedAt`, which `currentUserId` treats as signed out, so every session the person has stops working at once (calls throw `accountDeleted`, `users:me` returns null). Their rows in every personal table, their import batches with their scratch rows, and their Chef requests (with screenshots, voice notes, votes on them and notifications) are then deleted in the background, a few hundred per step (`convex/accountDeletion.ts`, progress in `accountDeletions`, restarted hourly by a cron if a step chain stops). Shared shows and episodes stay; a feed nobody subscribes to any more stops being polled.
+  - The user id stays permanently retired. The vendored auth extension removes provider bindings, sessions and refresh hashes in bounded pages. `auth:refreshSession` rejects a retired id even before those pages finish. A later verified Apple/Google sign-in creates or links a fresh id, subject to today's signup gate. Old access JWTs, outboxes and background work can never acquire that id. While an old provider binding awaits its page, its sign-in returns `accountDeleting`.
+  - `accountDeletions` runs on the state-machines library (`fenced`, `sweeping`, `verifying`, `stalled`, `done`), with a watchdog and hourly retry fallback. Only a clean check of all owned stores finishes it; five dirty passes stall visibly. See `docs/runbooks/account-deletion-fixes.md` for the required widen/backfill/switch sequence.
+  - Uploaded OPML sources, interrupted upload chunks and unattached Chef media have durable ownership. Approval snapshots are removed by original request id, including versions prepared by a different admin. Other people's files and snapshots stay.
   - Sign in with Apple token revocation isn't done: Convex Auth v2 drops Apple's refresh and access tokens after reading the id_token, so there's nothing to revoke. `convex/appleRevoke.ts` (`appleRevoke:revokeToken`) is ready for when there is; it says what's missing.
-  - What's left in Chef: its record of the user id (its `users` row with their role), votes they cast on other people's requests, and notifications about other people's requests. The feedback component has no API to delete those by user; none of them hold a name or email.
+  - Chef also loses what they left on other people's requests: their votes (the request's vote totals drop to match), their notifications and their answers to Chef's questions (`chefTraces` stage, the vendored feedback component's `users.removeAccountTraces`). Their Chef role row stays, demoted to member and holding only the retired id: without it a deployment could look as if nobody had registered, which opens build status and Chef's questions to everyone. Deletion only verifies clean once those are gone too.
 - **Return URLs to register** with Apple and Google: `https://striped-turtle-260.ap-southeast-2.convex.site/oauth/{apple,google}/callback` (dev) and `https://coordinated-dodo-120.ap-southeast-2.convex.site/oauth/{apple,google}/callback` (prod). Convex Auth builds them from `CONVEX_SITE_URL`.
 - **Custom domain:** if prod's `CONVEX_SITE_URL` is overridden to `https://poddle.mikecann.app`, the callbacks become `https://poddle.mikecann.app/oauth/{apple,google}/callback` (register those too, and add the domain to the Apple Services ID), JWTs are issued by and verified against that URL (`convex/auth.config.ts`), so existing sessions stop working and everyone signs in once more, and the app's `returnURL` must follow (it's derived from the `.convex.cloud` URL today, `LiveConfig.siteURL`). The website signs in with the same Convex Auth (its web flow): it starts on its own page and comes back to it, so `allowedRedirectOrigins` in `convex/auth.ts` holds the deployment's site and `PODDLE_SITE_URL`.
 
@@ -156,7 +161,7 @@ The website (`web/`) is served by the same deployment: Convex static hosting for
 | `share:episode` | query | `episodeId: String` | `{ _id, title, pubDate?, duration?, summary?, artworkUrl?, audioUrl?, audioType?, season?, episodeNumber?, showNotesHtml?, podcast: { _id, title, author?, artworkUrl? } } \| null`. `audioUrl` is absent for ghost episodes. `showNotesHtml` is the feed's HTML: sanitise before showing it. |
 | `share:show` | query | `podcastId: String` | `{ show: { _id, title, author?, description? (plain text), artworkUrl?, link?, feedUrl, episodeCount, latestEpisodeAt? }, episodes: [{ _id, title, pubDate?, duration?, summary? }] (newest 20) } \| null` |
 
-**Private feeds never have a public page** (`lib/sharePages.ts`): both return `null`, exactly like an id that doesn't exist (or isn't an id at all), when the show has `isPrivate`, its feed URL carries credentials or a token-ish query param (`parse.looksPrivate`), anyone has switched it to private in their library, or (for an episode) its enclosure URL carries a token. Those episodes are also left out of `share:show`'s list, and so are ghosts. Tests: `tests/share.test.ts`.
+**Private feeds never have a public page** (`lib/sharePages.ts`): both return `null`, exactly like an id that doesn't exist (or isn't an id at all), when the show has `isPrivate`, its feed URL carries credentials or a token-ish query param (`parse.looksPrivate`), anyone has switched it to private in their library (if the last person who had it deletes their account, the show itself becomes private), or (for an episode) its enclosure URL carries a token. Those episodes are also left out of `share:show`'s list, and so are ghosts. Tests: `tests/share.test.ts`.
 
 **Share links:** `https://<site>/e/<episodeId>?t=<whole seconds>` and `https://<site>/s/<podcastId>` (PoddleKit's `ShareLinks`). The website's "Open in Poddle" button uses `poddle://e/<id>?t=…` and `poddle://s/<id>`, because iOS never opens a universal link from a page on the same site. The app reads both forms. `PODDLE_SITE_URL` (optional) is the site's public origin, used for canonical and `og:url` tags and as an extra allowed sign-in return origin; unset, it's the request's own origin.
 
@@ -414,3 +419,19 @@ For the e2e suites' throwaway local backend only (`docs/testing.md`). Each takes
 ## Retiring the Inbox
 
 `migrations:retireInbox` (docs/runbooks/accounts-prod.md, step 3b) runs per person (`migrations:retireInboxFor`, in batches of 200). Every episode in their Inbox that isn't archived, played or already queued goes to the bottom of their Up Next, oldest `pubDate` first, through the same queue helper as `queue:add` (server-computed fractional keys, LWW at server time minus 10 minutes, `addedBy: "auto"`); then every Inbox entry is cleared (`inInbox: false`, no `inboxAt`). Stored `inbox` rules become `upNextBottom`, and a per-show `inbox` override that then matches the global rule is cleared to "use default". Every touched row gets a new `updatedAt`, so `sync:changes` delivers them. Idempotent. `migrations:inboxReport` lists, per person, `inbox`, `toMove`, `upNext`, `globalInboxRule` and `showInboxRules`; done means zeros in all but `upNext`.
+
+## Upload ownership and limits
+
+`overcastImport:generateUploadUrl` and `chef:generateUploadUrl` return an expiring
+capability at `/uploads/<token>`. Clients POST the file as before and receive
+`{storageId}`. Each stored chunk, compaction and final file has an owner in the
+same storage transaction. Interrupted requests leave owned files that deletion
+can remove. Unused files and capabilities expire after one hour. The import
+keeps its source storage id until parsing finishes or cleanup removes it.
+
+New files must be at most 16 MiB, the local backend's verified atomic storage
+read/write limit. Screenshot attachments retain their 10 MiB limit. This reduces
+the old 25 MiB cap for new voice notes; existing stored audio remains readable.
+An oversized HTTP body returns 413 with a message asking for a smaller file. Every
+refusal waits for the whole body first: an earlier answer drops the connection, and
+the client sees a network error instead of the reason.

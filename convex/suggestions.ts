@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
 import { userMutation, userQuery } from "./lib/auth";
+import { activeUser } from "./lib/identity";
 import { normalizeFeedUrl } from "./lib/parse";
 import { MAX_AGE_MS, type Seed, vSuggestion } from "./lib/suggestions";
 
@@ -114,6 +115,7 @@ export const saveKey = internalMutation({
   args: { userId: v.id("users"), ciphertext: v.string(), ending: v.string() },
   returns: v.null(),
   handler: async (ctx, { userId, ciphertext, ending }) => {
+    if (!(await activeUser(ctx, userId))) return null;
     const now = Date.now();
     const existing = await keyFor(ctx, userId);
     if (existing) await ctx.db.patch(existing._id, { ciphertext, ending, updatedAt: now });
@@ -131,7 +133,7 @@ export const saveKey = internalMutation({
 export const encryptedKey = internalQuery({
   args: { userId: v.id("users") },
   returns: v.union(v.string(), v.null()),
-  handler: async (ctx, { userId }) => (await keyFor(ctx, userId))?.ciphertext ?? null,
+  handler: async (ctx, { userId }) => (await activeUser(ctx, userId)) ? (await keyFor(ctx, userId))?.ciphertext ?? null : null,
 });
 
 async function isPrivate(ctx: QueryCtx, userId: Id<"users">, show: Doc<"podcasts">): Promise<boolean> {
@@ -150,6 +152,7 @@ export const seedsFor = internalQuery({
   args: { userId: v.id("users") },
   returns: v.array(v.object({ title: v.string(), showTitle: v.string(), why: v.union(v.literal("starred"), v.literal("listened"), v.literal("follows")) })),
   handler: async (ctx, { userId }) => {
+    if (!(await activeUser(ctx, userId))) return [];
     const now = Date.now();
     const seeds: Seed[] = [];
     const perShow = new Map<string, number>();
@@ -211,6 +214,7 @@ export const startRefresh = internalMutation({
   args: { userId: v.id("users"), onlyIfDue: v.optional(v.boolean()) },
   returns: v.union(v.string(), v.null()),
   handler: async (ctx, { userId, onlyIfDue }) => {
+    if (!(await activeUser(ctx, userId))) return null;
     const now = Date.now();
     const row = await suggestionsFor(ctx, userId);
     if (row?.refreshingSince !== undefined && now - row.refreshingSince < REFRESH_TIMEOUT) return null;
@@ -227,6 +231,7 @@ export const finishRefresh = internalMutation({
   args: { userId: v.id("users"), refreshId: v.string(), picks: v.optional(v.array(vSuggestion)), error: v.optional(v.string()) },
   returns: v.null(),
   handler: async (ctx, { userId, refreshId, picks, error }) => {
+    if (!(await activeUser(ctx, userId))) return null;
     const row = await suggestionsFor(ctx, userId);
     // They removed their key part way through, or swapped it and a newer refresh has started:
     // an old key's late failure mustn't overwrite the new key's picks.
@@ -249,6 +254,7 @@ export const expireRefresh = internalMutation({
   args: { userId: v.id("users"), refreshId: v.string() },
   returns: v.null(),
   handler: async (ctx, { userId, refreshId }) => {
+    if (!(await activeUser(ctx, userId))) return null;
     const row = await suggestionsFor(ctx, userId);
     if (row?.refreshId === refreshId && row.refreshingSince !== undefined) await ctx.db.patch(row._id, { refreshingSince: undefined });
     return null;
@@ -265,6 +271,7 @@ export const refreshDue = internalMutation({
     // Every key, not a page of them. Poddle has a handful of people; past a few thousand keys this
     // wants splitting across runs.
     for await (const key of ctx.db.query("exaKeys")) {
+      if (!(await activeUser(ctx, key.userId))) continue;
       const row = await suggestionsFor(ctx, key.userId);
       if (row?.refreshedAt !== undefined && now - row.refreshedAt < REFRESH_EVERY) continue;
       if (row?.refreshingSince !== undefined && now - row.refreshingSince < REFRESH_TIMEOUT) continue;
@@ -273,4 +280,12 @@ export const refreshDue = internalMutation({
     }
     return scheduled;
   },
+});
+
+/** Recheck between requests, including when a key is replaced or removed. */
+export const refreshAllowed = internalQuery({
+  args: { userId: v.id("users"), refreshId: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { userId, refreshId }) =>
+    await activeUser(ctx, userId) && (await suggestionsFor(ctx, userId))?.refreshId === refreshId && (await keyFor(ctx, userId)) !== null,
 });

@@ -11,9 +11,9 @@ export async function currentUserId(ctx: QueryCtx): Promise<Id<"users"> | null> 
   const userId = await getAuthUserId(ctx);
   if (userId === null) return null;
   const id = ctx.db.normalizeId("users", userId);
-  const user = id && (await ctx.db.get(id));
-  if (!user) return null;
-  const owner = user.mergedInto ? await ctx.db.get(user.mergedInto) : user;
+  const user = id && (await ctx.db.get("users", id));
+  if (!user || user.deletedAt !== undefined) return null;
+  const owner = user.mergedInto ? await ctx.db.get("users", user.mergedInto) : user;
   if (!owner || owner.deletedAt !== undefined) return null;
   return owner._id;
 }
@@ -23,5 +23,21 @@ export async function userByEmail(ctx: QueryCtx, email: string) {
     .query("users")
     .withIndex("by_email", (q) => q.eq("email", email.trim().toLowerCase()))
     .collect();
-  return matches.find((u) => u.mergedInto === undefined) ?? null;
+  return matches.find((u) => u.mergedInto === undefined && u.deletedAt === undefined) ?? null;
+}
+
+/** Jobs keep the original owner id. It never becomes active again after deletion. */
+export async function activeUser(ctx: QueryCtx, userId: Id<"users">): Promise<boolean> {
+  const user = await ctx.db.get("users", userId);
+  if (!user || user.deletedAt !== undefined) return false;
+  if (!user.mergedInto) return true;
+  const owner = await ctx.db.get("users", user.mergedInto);
+  return owner !== null && owner.deletedAt === undefined;
+}
+
+/** The raw authenticated subject, including a permanently retired account. */
+export async function subjectUser(ctx: QueryCtx) {
+  const subject = await getAuthUserId(ctx);
+  const id = subject && ctx.db.normalizeId("users", subject);
+  return id ? await ctx.db.get("users", id) : null;
 }

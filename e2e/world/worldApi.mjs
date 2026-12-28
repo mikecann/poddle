@@ -77,6 +77,14 @@ export function worldApi({ convexUrl, adminToken, fixtures }) {
       return { tokens: result.tokens };
     },
 
+    /** A separate authenticated peer deletes the account; never uses an admin deletion path. */
+    async deleteAccount({ email, requestId }) {
+      const peer = new ConvexHttpClient(convexUrl);
+      const result = await peer.mutation("auth:signInForTesting", { email });
+      peer.setAuth(result.tokens.accessToken);
+      return await peer.mutation("users:deleteAccount", requestId === undefined ? {} : { requestId });
+    },
+
     /**
      * Subscribes them to a fixture show and waits for its episodes. `upNext`
      * lists which of its episodes end up queued, in order (default: none, so
@@ -238,6 +246,11 @@ export function worldApi({ convexUrl, adminToken, fixtures }) {
       const file = path.join(here, "..", ".runtime", "overcast-all-data.opml");
       await writeFile(file, text);
       return { path: file };
+    },
+
+    async importSourceReleased({ email }) {
+      const batch = await client.query("overcastImport:latestImport", { admin: admin(email) });
+      return { released: batch != null && (batch.status === "done" || batch.status === "failed") && batch.storageId == null };
     },
 
     /** Their past shows (unsubscribed, with history), by title. */

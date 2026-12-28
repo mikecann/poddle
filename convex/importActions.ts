@@ -19,23 +19,22 @@ const FETCH_BATCH = 6;
 export const parse = internalAction({
   args: {
     batchId: v.id("importBatches"),
-    storageId: v.optional(v.id("_storage")),
-    opml: v.optional(v.string()),
+    storageId: v.id("_storage"),
   },
   returns: v.null(),
-  handler: async (ctx, { batchId, storageId, opml }) => {
+  handler: async (ctx, { batchId, storageId }) => {
     try {
-      let text = opml;
-      if (!text && storageId) {
-        const blob = await ctx.storage.get(storageId);
-        if (!blob) throw new Error("Uploaded file not found");
-        text = await blob.text();
-        // Read once, so it goes now rather than after the import (which can take minutes).
-        await ctx.storage.delete(storageId).catch(() => {});
-      }
-      const parsed = parseOvercastOpml(text ?? "");
+      const batch = await ctx.runQuery(internal.overcastImport.getBatch, { batchId });
+      if (!batch || batch.state.kind !== "parsing") return null;
+      const blob = await ctx.storage.get(storageId);
+      if (!blob) throw new Error("Uploaded file not found");
+      const text = await blob.text();
+      // Read once, so it goes now rather than after the import (which can take minutes).
+      await ctx.runMutation(internal.uploads.consumeImportSource, { batchId, storageId }).catch(() => {});
+      const parsed = parseOvercastOpml(text);
       for (const [i, chunk] of chunkFeeds(parsed.feeds).entries()) {
         if (i > 0) await sleep(STAGE_PAUSE_MS);
+        if (!(await ctx.runQuery(internal.overcastImport.getBatch, { batchId }))) return null;
         const feeds = chunk.map(({ htmlUrl: _h, episodes, ...f }) => ({
           ...f,
           episodes: episodes.map(({ overcastUrl: _o, ...e }) => e),
@@ -63,7 +62,7 @@ export const parse = internalAction({
     } finally {
       // Read or not, the upload isn't needed again (a failed import starts over from a new
       // one), and it holds someone's whole listening history.
-      if (storageId) await ctx.storage.delete(storageId).catch(() => {});
+      await ctx.runMutation(internal.uploads.consumeImportSource, { batchId, storageId });
     }
     return null;
   },
