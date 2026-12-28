@@ -5,6 +5,8 @@ import PoddleKit
 /// builds also get a test sign-in that picks an email (only works on dev, see convex/auth.ts).
 struct SignInView: View {
     @Environment(Account.self) private var account
+    @Environment(PoddleStore.self) private var store
+    @Environment(\.player) private var player
 
     @State private var working: String?
     @State private var errorMessage: String?
@@ -17,6 +19,18 @@ struct SignInView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 28) {
+                #if DEBUG && targetEnvironment(simulator)
+                if let userId = UserDefaults.standard.string(forKey: "PoddleVerifyRetainedUserId") {
+                    let stopped = !player.isPlaying && player.currentEpisodeId == nil && store.queue.isEmpty
+                    let retained = LiveDisk.forUser(userId, deployment: account.config.deploymentURL).loadCache() != nil
+                    Text(stopped && retained && UserDefaults.standard.bool(forKey: "PoddleActorEndedFirst") ? "Stopped with cache kept" : "Stopping")
+                        .accessibilityIdentifier("signIn.sessionEnded")
+                }
+                if let userId = UserDefaults.standard.string(forKey: "PoddleVerifyDeletionUserId") {
+                    Text(deletedFilesGone(userId) ? "Cleared" : "Clearing")
+                        .accessibilityIdentifier("signIn.deletedFiles")
+                }
+                #endif
                 Spacer(minLength: 40)
                 VStack(spacing: 14) {
                     Companion(pose: .waving, motion: .wave, size: 190)
@@ -42,7 +56,7 @@ struct SignInView: View {
                     testSignIn.padding(.top, 10)
                     #endif
 
-                    if let errorMessage {
+                    if let errorMessage = errorMessage ?? account.cleanupPersistenceError {
                         HStack(spacing: 10) {
                             Companion(pose: .confused, motion: .tilt, size: 56, tappable: false)
                                 .frame(width: 56, height: 56)
@@ -99,6 +113,22 @@ struct SignInView: View {
 
     #if DEBUG && targetEnvironment(simulator)
     nonisolated(unsafe) private static var autoSignInTried = false
+
+    private func deletedFilesGone(_ userId: String) -> Bool {
+        guard account.pendingCleanup.isEmpty, UserDefaults.standard.bool(forKey: "PoddleDeletionFilesSeeded") else { return false }
+        let files = FileManager.default
+        let disk = LiveDisk.forUser(userId, deployment: account.config.deploymentURL)
+        let scoped = LocalAccountFiles(userId: userId, deploymentURL: account.config.deploymentURL)
+        guard !files.fileExists(atPath: disk.directory.path(percentEncoded: false)),
+              !files.fileExists(atPath: URL.applicationSupportDirectory.appending(path: "pending-sessions.json").path(percentEncoded: false)) else { return false }
+        for folder in [DownloadManager.defaultDirectory, URL.cachesDirectory.appending(path: "Artwork"), scoped.artworkDirectory] {
+            let contents = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            if contents.contains(where: { $0.lastPathComponent != ".resume" && $0.lastPathComponent != "downloads.json" }) { return false }
+            let resume = (try? files.contentsOfDirectory(at: folder.appending(path: ".resume"), includingPropertiesForKeys: nil)) ?? []
+            if !resume.isEmpty { return false }
+        }
+        return true
+    }
 
     private var testSignIn: some View {
         VStack(spacing: 8) {

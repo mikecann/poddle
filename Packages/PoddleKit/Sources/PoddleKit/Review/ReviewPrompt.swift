@@ -21,6 +21,8 @@ public enum ReviewCardState: String, Sendable, CaseIterable {
         case closed
         case wroteReview
         case sentFeedback
+        /// The account whose listening earned the card was deleted.
+        case accountDeleted
     }
 
     /// Where `event` takes the card from here, or nil when that move isn't allowed.
@@ -31,6 +33,8 @@ public enum ReviewCardState: String, Sendable, CaseIterable {
         case (.showing, .sentFeedback): .sentFeedback
         // Rating from Settings counts too: no card asking for what they've already done.
         case (.notYetEligible, .wroteReview), (.showing, .wroteReview): .reviewed
+        // Never answered, and the next person hasn't earned it yet.
+        case (.showing, .accountDeleted): .notYetEligible
         default: nil
         }
     }
@@ -77,7 +81,8 @@ public final class ReviewPrompt {
         static let firstLaunch = "reviewPrompt.firstLaunch"
         static let card = "reviewPrompt.card"
         static let streak = "reviewPrompt.streakMilestone"
-        static func saved(_ year: Int) -> String { "reviewPrompt.savedMilestone.\(year)" }
+        static let savedPrefix = "reviewPrompt.savedMilestone."
+        static func saved(_ year: Int) -> String { "\(savedPrefix)\(year)" }
     }
 
     /// Poddle has run on this device before (this was added in 1.0.12). Read it before the first
@@ -129,6 +134,15 @@ public final class ReviewPrompt {
             reached = true
         }
         if reached { recordHappyMoment() }
+    }
+
+    /// An account was deleted: when its episodes ended and the milestones it reached go with it.
+    /// What this device has asked, and when, stays, so nobody's asked again too soon.
+    public func forgetListening() {
+        let saved = defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(Key.savedPrefix) }
+        for key in [Key.moments, Key.pending, Key.streak] + saved { defaults.removeObject(forKey: key) }
+        isPending = false
+        send(.accountDeleted)
     }
 
     /// Enough happy moments, on enough different days.

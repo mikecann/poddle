@@ -55,7 +55,7 @@ import Testing
         defer { disk.erase() }
         let live = LiveStore(
             deploymentURL: URL(string: "https://example.convex.cloud")!, deviceId: "device-1", userId: "user-mike",
-            auth: nil, transport: { _ in fake }, disk: { _, _ in disk }, timing: .fast
+            auth: FixedToken("mike-token"), transport: { _ in fake }, disk: { _, _ in disk }, timing: .fast
         )
         let store = await MainActor.run { PoddleStore(dataSource: live, deviceId: "device-1") }
 
@@ -91,7 +91,7 @@ import Testing
         defer { disk.erase() }
         let live = LiveStore(
             deploymentURL: URL(string: "https://example.convex.cloud")!, deviceId: "device-1", userId: "user-mike",
-            auth: nil, transport: { _ in fake }, disk: { _, _ in disk }, timing: .fast
+            auth: FixedToken("mike-token"), transport: { _ in fake }, disk: { _, _ in disk }, timing: .fast
         )
         let store = await MainActor.run { PoddleStore(dataSource: live, deviceId: "device-1") }
         let response = try await store.search("risky")

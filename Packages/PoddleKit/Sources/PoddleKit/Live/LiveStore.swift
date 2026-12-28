@@ -39,14 +39,17 @@ public actor LiveStore: PoddleDataSource {
     /// Who's signed in. The cache, outbox and every call are theirs.
     public private(set) var userId: String?
     private var auth: (any AuthTokenSource)?
+    private nonisolated let connectionLifetime: LiveConnectionLifetime
     public nonisolated let deviceId: String
     private let makeTransport: @Sendable (URL) -> any ConvexTransport
     private let makeDisk: @Sendable (URL, String) -> LiveDisk
     private var transport: any ConvexTransport
+    private var chapterRequests: ChapterRequests
+    private let makeChapterRequests: @Sendable () -> ChapterRequests
     /// Nil while signed out: nothing is read or written.
     private var disk: LiveDisk?
-    /// The transport hasn't been given `auth` yet.
-    private var authPending = true
+    /// Gives the transport `auth`, once. Everything that goes over the connection waits for it.
+    private var signingIn: Task<Void, Never>?
     private let timing: Timing
     private let now: @Sendable () -> Date
 
@@ -66,6 +69,8 @@ public actor LiveStore: PoddleDataSource {
     private var started = false
     private var tasks: [Task<Void, Never>] = []
     private var draining = false
+    private var drainTask: Task<Void, Never>?
+    private var importTasks: [UUID: Task<Void, Never>] = [:]
     private var syncing = false
     /// A catch-up was asked for while one ran; it runs again when that one's done.
     private var syncAgain = false
@@ -84,17 +89,22 @@ public actor LiveStore: PoddleDataSource {
         deploymentURL: URL, deviceId: String, userId: String?, auth: (any AuthTokenSource)?,
         transport: (@Sendable (URL) -> any ConvexTransport)? = nil,
         disk: (@Sendable (URL, String) -> LiveDisk)? = nil,
+        chapterRequests: @escaping @Sendable () -> ChapterRequests = { ChapterRequests() },
         timing: Timing = .standard, now: @escaping @Sendable () -> Date = { Date() }
     ) {
         let makeTransport = transport ?? { ConvexMobileTransport(deploymentURL: $0) }
         let makeDisk = disk ?? { LiveDisk.forUser($1, deployment: $0) }
         self.deploymentURL = deploymentURL
         self.userId = userId
-        self.auth = auth
+        let connectionAuth = userId.flatMap { auth?.connectionTokenSource(userId: $0) }
+        self.auth = connectionAuth
+        connectionLifetime = LiveConnectionLifetime(userId: userId, auth: connectionAuth)
         self.deviceId = deviceId
         self.makeTransport = makeTransport
         self.makeDisk = makeDisk
         self.transport = makeTransport(deploymentURL)
+        self.makeChapterRequests = chapterRequests
+        self.chapterRequests = chapterRequests()
         let disk = userId.map { makeDisk(deploymentURL, $0) }
         self.disk = disk
         self.timing = timing
@@ -106,10 +116,13 @@ public actor LiveStore: PoddleDataSource {
     /// Someone signed in, or out. Everything stops, the next person's cache and outbox load (or
     /// nothing, signed out), and syncing starts again as them. The previous person's files stay on
     /// disk for when they sign back in.
-    public func switchAccount(userId: String?, auth: (any AuthTokenSource)?) {
-        stop()
+    public func switchAccount(userId: String?, auth: (any AuthTokenSource)?) async {
+        let stoppedGeneration = generation + 1
+        await stop()
+        guard generation == stoppedGeneration else { return }
         self.userId = userId
-        self.auth = auth
+        self.auth = userId.flatMap { auth?.connectionTokenSource(userId: $0) }
+        connectionLifetime.replace(userId: userId, auth: self.auth)
         disk = userId.map { makeDisk(deploymentURL, $0) }
         cache = disk?.loadCache() ?? LiveCache()
         outbox = disk?.loadOutbox() ?? OutboxFile()
@@ -117,7 +130,8 @@ public actor LiveStore: PoddleDataSource {
         liveQueue = false
         liveGlobal = false
         transport = makeTransport(deploymentURL)
-        authPending = true
+        chapterRequests = makeChapterRequests()
+        signingIn = nil
         connected = false
         lastError = nil
         if !listeners.isEmpty { startIfNeeded() }
@@ -150,16 +164,14 @@ public actor LiveStore: PoddleDataSource {
 
     // MARK: - Lifecycle
 
+    /// Once stopped, only `switchAccount` starts it again. Until then nobody's signed in on the
+    /// connection, so whatever's asked would be refused, and that says nothing about the account.
+    private var isStopped: Bool { connectionLifetime.capture().userId != userId }
+
     private func startIfNeeded() {
-        guard !started, userId != nil else { return }
+        guard !started, userId != nil, !isStopped else { return }
         started = true
         let gen = generation
-        if authPending {
-            authPending = false
-            let transport = transport
-            let auth = auth
-            tasks.append(Task { await transport.setAuth(auth) })
-        }
         let states = transport.connectionStates()
         tasks.append(Task { [weak self] in
             for await up in states {
@@ -199,8 +211,16 @@ public actor LiveStore: PoddleDataSource {
     }
 
     /// Cancels everything in flight. The outbox and cache stay on disk.
-    public func stop() {
+    public func stop() async {
+        let oldTransport = transport
+        auth?.retireConnection()
+        connectionLifetime.replace(userId: nil, auth: nil)
+        chapterRequests.retire()
         for t in tasks { t.cancel() }
+        drainTask?.cancel()
+        drainTask = nil
+        for task in importTasks.values { task.cancel() }
+        importTasks = [:]
         tasks = []
         started = false
         generation += 1
@@ -208,10 +228,22 @@ public actor LiveStore: PoddleDataSource {
         syncing = false
         syncAgain = false
         saveNow()
+        // Retire the permit before this await. A pending mutation may keep the old callback.
+        await oldTransport.setAuth(nil)
     }
 
     /// Writes the cache now (on backgrounding, and in tests).
     public func flush() { saveNow() }
+
+    #if DEBUG
+    /// The app's noSession journey injects the auth result at its HTTP boundary, then forces
+    /// the live actor to retire before the delayed app-services callback runs.
+    public func recheckSessionForTesting() async {
+        let gen = generation
+        _ = await auth?.accessToken(forceRefresh: true)
+        _ = await endSessionIfNeeded(TransportError.unauthorized("Session ended"), gen: gen)
+    }
+    #endif
 
     // MARK: - Snapshots and status
 
@@ -306,6 +338,23 @@ public actor LiveStore: PoddleDataSource {
         publishStatus()
     }
 
+    /// A deleted account is terminal. Don't put it in the failed outbox or resubscribe forever.
+    /// The auth source persists cleanup before sign-out; this actor stops its work immediately.
+    private func endSessionIfNeeded(_ error: Error, gen: Int) async -> Bool {
+        guard gen == generation, !isStopped else { return true }
+        guard let error = error as? TransportError, let userId else { return false }
+        let deleted: Bool
+        switch error {
+        case .refused(code: "accountDeleted", message: _): deleted = true
+        case .unauthorized: deleted = false
+        default: return false
+        }
+        let ended = await auth?.sessionRejected(error, userId: userId) ?? deleted
+        guard gen == generation else { return true }
+        if ended { await switchAccount(userId: nil, auth: nil) }
+        return ended
+    }
+
     // MARK: - Live queries
 
     enum Feed: Sendable {
@@ -340,8 +389,11 @@ public actor LiveStore: PoddleDataSource {
         let transport = transport
         let full = args
         let timing = timing
+        let gen = generation
         let (stream, continuation) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(1))
         let task = Task { [weak self] in
+            // Asked before the sign-in, a feed is refused, which would cost a refresh for nothing.
+            await self?.authIfNeeded()
             var delay = timing.retry
             while !Task.isCancelled {
                 do {
@@ -350,6 +402,7 @@ public actor LiveStore: PoddleDataSource {
                         delay = timing.retry
                     }
                 } catch {
+                    if await self?.endSessionIfNeeded(error, gen: gen) == true { break }
                     await self?.note(error)
                 }
                 if Task.isCancelled { break }
@@ -434,7 +487,7 @@ public actor LiveStore: PoddleDataSource {
 
     /// Pages through every synced table changed since the last catch-up and upserts it.
     public func catchUp() async {
-        guard userId != nil else { return }
+        guard userId != nil, !isStopped else { return }
         // Asked for mid-pass (an outbox drain just confirmed something): go again once this pass
         // is done, or what changed meanwhile waits for the 5-minute loop.
         guard !syncing else { syncAgain = true; return }
@@ -453,6 +506,8 @@ public actor LiveStore: PoddleDataSource {
     }
 
     private func catchUpPass(_ gen: Int) async {
+        await authIfNeeded()
+        guard gen == generation else { return }
         let transport = transport
         let fresh = cache.syncedAt.map { nowMillis - $0 > Self.tombstoneWindow } ?? true
         let entriesBefore = Set(confirmed.map(\.id))
@@ -491,7 +546,7 @@ public actor LiveStore: PoddleDataSource {
             lastError = nil
             changed()
         } catch {
-            if gen == generation { note(error) }
+            if !(await endSessionIfNeeded(error, gen: gen)), gen == generation { note(error) }
         }
     }
 
@@ -586,6 +641,27 @@ public actor LiveStore: PoddleDataSource {
     // MARK: - Outbox
 
     public func send(_ mutation: Mutation) async throws {
+        try queueMutation(mutation)
+    }
+
+    public nonisolated func captureConnectionPermit() -> LiveConnectionPermit { connectionLifetime.capture() }
+    public nonisolated var hasActiveConnection: Bool { connectionLifetime.allows(connectionLifetime.capture()) }
+    nonisolated func connectionIsCurrent(_ permit: LiveConnectionPermit) -> Bool { connectionLifetime.allows(permit) }
+
+    public func send(_ mutation: Mutation, permit: LiveConnectionPermit) throws {
+        if connectionLifetime.allows(permit) { return try queueMutation(mutation) }
+        // Signing out stops the player, so where it got to always arrives just after the session has
+        // ended. It goes in that person's own outbox, whoever is signed in by now.
+        guard case .savePosition = mutation, let owner = permit.userId else { throw TransportError.unauthorized("The account changed") }
+        if owner == userId { return try queueMutation(mutation) }
+        let theirs = makeDisk(deploymentURL, owner)
+        var file = theirs.loadOutbox()
+        let at = nowMillis
+        file.pending.append(OutboxEntry(mutation: mutation, at: at, calls: Self.calls(for: mutation, at: at, base: LibrarySnapshot(), deviceId: deviceId)))
+        try theirs.save(file)
+    }
+
+    private func queueMutation(_ mutation: Mutation) throws {
         // Signed out: there's nobody to send it as.
         guard userId != nil else { return }
         let at = nowMillis
@@ -609,6 +685,16 @@ public actor LiveStore: PoddleDataSource {
     /// retried twice. The player re-reports an open session every 30 s; a newer copy replaces any
     /// older one still waiting, so a backlog sends each session once, with its latest end.
     public func recordSessions(_ sessions: [SessionInput]) async throws {
+        try queueSessions(sessions)
+    }
+
+    /// A forwarder's delayed task keeps its original owner even if this actor has switched.
+    public func recordSessions(_ sessions: [SessionInput], forAccount owner: String) throws {
+        guard userId == owner else { throw TransportError.unauthorized("The account changed") }
+        try queueSessions(sessions)
+    }
+
+    private func queueSessions(_ sessions: [SessionInput]) throws {
         guard !sessions.isEmpty else { return }
         let ids = Set(sessions.map(\.sessionId))
         dropWaiting { m in
@@ -616,7 +702,7 @@ public actor LiveStore: PoddleDataSource {
             let left = old.filter { !ids.contains($0.sessionId) }
             return left.isEmpty ? nil : .recordSessions(left)
         }
-        try await send(.recordSessions(sessions))
+        try queueMutation(.recordSessions(sessions))
     }
 
     /// Queues `devices:register` with this device's ID, name and platform. Only the newest token
@@ -667,7 +753,7 @@ public actor LiveStore: PoddleDataSource {
     private func kickDrain() {
         guard started, !draining, !outbox.pending.isEmpty else { return }
         draining = true
-        Task { await self.drain() }
+        drainTask = Task { await self.drain() }
     }
 
     /// A function that threw is tried this many more times before its action is parked in `failed`:
@@ -676,7 +762,8 @@ public actor LiveStore: PoddleDataSource {
 
     private func drain() async {
         let gen = generation
-        defer { if gen == generation { draining = false } }
+        defer { if gen == generation { draining = false; drainTask = nil } }
+        await authIfNeeded()
         var delay = timing.retry
         var serverErrors = 0
         while let head = outbox.pending.first, gen == generation, !Task.isCancelled {
@@ -699,15 +786,18 @@ public actor LiveStore: PoddleDataSource {
                 delay = timing.retry
                 serverErrors = 0
                 if lastError != nil { lastError = nil; publishStatus() }
-            } catch let error as TransportError where !error.isRetryable && !(error.isServerError && serverErrors < Self.serverRetries) {
-                guard gen == generation else { return }
-                entry.error = error.errorDescription
-                finishHead(entry, failed: true)
-                note(error)
-                serverErrors = 0
-                delay = timing.retry
             } catch {
+                if await endSessionIfNeeded(error, gen: gen) { return }
                 guard gen == generation else { return }
+                if let error = error as? TransportError, !error.isRetryable,
+                   !(error.isServerError && serverErrors < Self.serverRetries) {
+                    entry.error = error.errorDescription
+                    finishHead(entry, failed: true)
+                    note(error)
+                    serverErrors = 0
+                    delay = timing.retry
+                    continue
+                }
                 if (error as? TransportError)?.isServerError == true { serverErrors += 1 }
                 entry.attempts += 1
                 updateHead(entry)
@@ -925,6 +1015,7 @@ public actor LiveStore: PoddleDataSource {
     }
 
     public func watchStats(year: Int) async -> AsyncThrowingStream<StatsSummary, Error> {
+        let gen = generation
         let anchor = statsAnchor(year: year)
         let key = String(year)
         let cached = cache.stats[key]
@@ -942,15 +1033,17 @@ public actor LiveStore: PoddleDataSource {
                     guard let data = values[0], let doc = try? JSONDecoder().decode(StatsScreenDoc.self, from: data) else { return }
                     let batch = values[1].flatMap { try? JSONDecoder().decode(ImportBatchDoc?.self, from: $0) }
                     let summary = StatsMapping.summary(year: year, doc, estimatedBefore: batch?.finishedAt)
+                    guard await self?.isCurrent(gen) == true else { return }
                     continuation.yield(summary)
-                    await self?.remember(key, summary, years: StatsMapping.years(from: doc, current: currentYear))
+                    await self?.remember(key, summary, years: StatsMapping.years(from: doc, current: currentYear), gen: gen)
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
 
-    private func remember(_ key: String, _ summary: StatsSummary, years: [Int]?) {
+    private func remember(_ key: String, _ summary: StatsSummary, years: [Int]?, gen: Int) {
+        guard generation == gen else { return }
         cache.stats[key] = summary
         if let years { cache.years = years }
         scheduleSave()
@@ -958,13 +1051,15 @@ public actor LiveStore: PoddleDataSource {
 
     public func stats(year: Int) async throws -> StatsSummary {
         let anchor = statsAnchor(year: year)
-        let data = try await transport.query("stats:screen", ["anchorDay": .string(anchor)])
+        let data = try await call(.query, "stats:screen", ["anchorDay": .string(anchor)])
         return StatsMapping.summary(year: year, try JSONDecoder().decode(StatsScreenDoc.self, from: data), estimatedBefore: nil)
     }
 
     public func availableYears() async throws -> [Int] {
+        let gen = generation
         if !cache.years.isEmpty { return cache.years }
-        let data = try await transport.query("stats:screen", [:])
+        let data = try await call(.query, "stats:screen", [:])
+        guard generation == gen else { throw TransportError.unauthorized("The account changed") }
         let years = StatsMapping.years(from: try JSONDecoder().decode(StatsScreenDoc.self, from: data), current: Calendar.current.component(.year, from: now()))
         cache.years = years
         scheduleSave()
@@ -972,6 +1067,7 @@ public actor LiveStore: PoddleDataSource {
     }
 
     public func watchYearInReview(year: Int) async -> AsyncThrowingStream<YearInReview, Error> {
+        let gen = generation
         let key = String(year)
         let cached = cache.yearInReview[key]
         let stream = resilient("stats:yearInReview", ["year": .number(Double(year)), "includePrivate": true])
@@ -980,35 +1076,37 @@ public actor LiveStore: PoddleDataSource {
             let task = Task { [weak self] in
                 for await data in stream {
                     guard let doc = try? JSONDecoder().decode(YearInReviewDoc.self, from: data) else { continue }
+                    guard await self?.isCurrent(gen) == true else { return }
                     let review = StatsMapping.yearInReview(doc)
                     continuation.yield(review)
-                    await self?.remember(key, review)
+                    await self?.remember(key, review, gen: gen)
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
 
-    private func remember(_ key: String, _ review: YearInReview) {
+    private func remember(_ key: String, _ review: YearInReview, gen: Int) {
+        guard generation == gen else { return }
         cache.yearInReview[key] = review
         scheduleSave()
     }
 
     public func yearInReview(year: Int) async throws -> YearInReview {
-        let data = try await transport.query("stats:yearInReview", ["year": .number(Double(year)), "includePrivate": true])
+        let data = try await call(.query, "stats:yearInReview", ["year": .number(Double(year)), "includePrivate": true])
         return StatsMapping.yearInReview(try JSONDecoder().decode(YearInReviewDoc.self, from: data))
     }
 
     // MARK: - Discover
 
     public func search(_ term: String) async throws -> SearchResponse {
-        let data = try await transport.action("directory:search", ["term": .string(term), "limit": 50])
+        let data = try await call(.action, "directory:search", ["term": .string(term), "limit": 50])
         let results = try JSONDecoder().decode([DirectoryResultDoc].self, from: data).compactMap(\.model)
         return SearchResponse(results: results, totalCount: results.count)
     }
 
     public func searchEpisodes(_ term: String) async throws -> [EpisodeSearchResult] {
-        let data = try await transport.action("directory:searchEpisodes", ["term": .string(term), "limit": 25])
+        let data = try await call(.action, "directory:searchEpisodes", ["term": .string(term), "limit": 25])
         return try JSONDecoder().decode([DirectoryEpisodeDoc].self, from: data).map(\.model)
     }
 
@@ -1026,42 +1124,44 @@ public actor LiveStore: PoddleDataSource {
             set("episodeGuid", e.guid); set("enclosureUrl", e.audioURL); set("episodeTitle", e.title)
             if let pubDate = e.pubDate { args["pubDate"] = .number(pubDate) }
         }
-        let data = try await transport.action("feedActions:openFeed", args)
+        let data = try await call(.action, "feedActions:openFeed", args)
         let doc = try JSONDecoder().decode(OpenedFeedDoc.self, from: data)
         return OpenedFeed(podcastId: doc.podcastId, episodeId: doc.episodeId)
     }
 
     public func forYou() async throws -> ForYou {
-        try JSONDecoder().decode(ForYouDoc.self, from: try await transport.query("suggestions:forYou", [:])).model
+        try JSONDecoder().decode(ForYouDoc.self, from: try await call(.query, "suggestions:forYou", [:])).model
     }
 
     public func setExaKey(_ key: String) async throws {
-        _ = try await transport.action("suggestionsActions:setKey", ["key": .string(key)])
+        _ = try await call(.action, "suggestionsActions:setKey", ["key": .string(key)])
     }
 
     public func removeExaKey() async throws {
-        _ = try await transport.mutation("suggestions:removeKey", [:])
+        _ = try await call(.mutation, "suggestions:removeKey", [:])
     }
 
     /// Apple and Overcast links go through the directory; anything else is fetched as a feed
     /// (or a website with a feed link) by `feedActions:previewFeed`.
     public func resolve(url: String) async throws -> SearchResult? {
+        let gen = generation
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let isDirectory = trimmed.allSatisfy(\.isNumber) || trimmed.contains("podcasts.apple.com") || trimmed.contains("overcast.fm")
         if isDirectory {
-            let data = try await transport.action("directory:lookup", ["appleIdOrUrl": .string(trimmed)])
+            let data = try await call(.action, "directory:lookup", ["appleIdOrUrl": .string(trimmed)])
             if let hit = try JSONDecoder().decode(DirectoryResultDoc?.self, from: data)?.model { return hit }
         }
+        guard generation == gen else { throw TransportError.unauthorized("The account changed") }
         let full = trimmed.contains("://") ? trimmed : "https://" + trimmed
-        let data = try await transport.action("feedActions:previewFeed", ["url": .string(full)])
+        let data = try await call(.action, "feedActions:previewFeed", ["url": .string(full)])
         return try JSONDecoder().decode(FeedPreviewDoc.self, from: data).model
     }
 
     public func refresh(podcastId: String?) async throws {
         var args: [String: JSONValue] = [:]
         if let podcastId, !podcastId.hasPrefix("local-") { args["podcastId"] = .string(podcastId) }
-        _ = try await transport.action("feedActions:refreshNow", (args))
+        _ = try await call(.action, "feedActions:refreshNow", (args))
         // A pass already running may have read past what the refresh just added: wait for a fresh one.
         await syncNow()
     }
@@ -1085,8 +1185,12 @@ public actor LiveStore: PoddleDataSource {
     /// session yet or is switching people; that used to read as "not found", so those are retried.
     public func loadShared(_ target: ShareLinks.Target) async -> Bool {
         let d = JSONDecoder()
+        var opener = userId
         for attempt in 0..<8 {
             if attempt > 0 { try? await Task.sleep(for: timing.retry * Double(attempt)) }
+            // Opened signed out, it's for whoever signs in next. It's never then asked for as anyone else.
+            opener = opener ?? userId
+            if let userId, userId != opener { return false }
             let gen = generation
             let name: String
             let args: [String: JSONValue]
@@ -1094,7 +1198,7 @@ public actor LiveStore: PoddleDataSource {
             case let .episode(id, _): (name, args) = ("episodes:get", ["episodeId": .string(id)])
             case let .show(id): (name, args) = ("podcasts:get", ["podcastId": .string(id)])
             }
-            guard let data = try? await transport.query(name, args), gen == generation else { continue }
+            guard let data = try? await call(.query, name, args), gen == generation else { continue }
             switch target {
             case .episode:
                 guard let got = (try? d.decode(EpisodeGetDoc?.self, from: data)) ?? nil else { return false }
@@ -1110,32 +1214,45 @@ public actor LiveStore: PoddleDataSource {
     }
 
     public func showNotes(episodeId: String) async -> String? {
-        guard let data = try? await transport.query("episodes:get", ["episodeId": .string(episodeId)]) else { return nil }
+        guard let data = try? await call(.query, "episodes:get", ["episodeId": .string(episodeId)]) else { return nil }
         return (try? JSONValue.decode(data))?["showNotesHtml"]?.string
     }
 
     // MARK: - Overcast import
 
     public func importOvercast(fileName: String, data: Data, assumedSpeed: Double) async -> AsyncThrowingStream<ImportProgress, Error> {
+        await importOvercast(fileName: fileName, data: data, assumedSpeed: assumedSpeed, permit: captureConnectionPermit())
+    }
+
+    public func importOvercast(fileName: String, data: Data, assumedSpeed: Double, permit: LiveConnectionPermit) async -> AsyncThrowingStream<ImportProgress, Error> {
+        let gen = generation
         let transport = transport
         let started = nowMillis
+        let id = UUID()
         return AsyncThrowingStream { continuation in
-            let task = Task {
+            let task = Task { [weak self] in
+                guard let self else { continuation.finish(); return }
+                defer { Task { await self.finishedImport(id) } }
                 do {
+                    try await self.prepareImport(gen: gen, permit: permit)
                     continuation.yield(ImportProgress(phase: .reading, fileName: fileName, importedAt: started))
                     let urlData = try await transport.mutation("overcastImport:generateUploadUrl", [:])
+                    try await self.checkImportOwner(gen: gen, permit: permit)
                     guard let urlString = try JSONValue.decode(urlData).string, let url = URL(string: urlString) else {
                         throw TransportError.server("No upload URL")
                     }
                     let uploaded = try await transport.upload(to: url, data: data, contentType: "text/xml")
+                    try await self.checkImportOwner(gen: gen, permit: permit)
                     guard let storageId = try JSONValue.decode(uploaded)["storageId"]?.string else {
                         throw TransportError.server("The upload didn't return a storage ID")
                     }
                     let batchData = try await transport.mutation("overcastImport:startOvercastImport", [
                         "storageId": .string(storageId), "assumedSpeed": .number(Speed.snap(assumedSpeed)),
                     ])
+                    try await self.checkImportOwner(gen: gen, permit: permit)
                     guard let batchId = try JSONValue.decode(batchData).string else { throw TransportError.server("No import ID") }
                     for try await update in transport.subscribe("overcastImport:getImport", ["batchId": .string(batchId)]) {
+                        try await self.checkImportOwner(gen: gen, permit: permit)
                         guard let batch = try JSONDecoder().decode(ImportBatchDoc?.self, from: update) else { continue }
                         let progress = batch.progress(fileName: fileName)
                         continuation.yield(progress)
@@ -1143,6 +1260,88 @@ public actor LiveStore: PoddleDataSource {
                     }
                     continuation.finish()
                 } catch {
+                    _ = await self.endSessionIfNeeded(error, gen: gen)
+                    continuation.finish(throwing: error)
+                }
+            }
+            importTasks[id] = task
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func prepareImport(gen: Int, permit: LiveConnectionPermit) async throws {
+        try checkImportOwner(gen: gen, permit: permit)
+        await authIfNeeded()
+        try checkImportOwner(gen: gen, permit: permit)
+    }
+    private func checkImportOwner(gen: Int, permit: LiveConnectionPermit) throws {
+        try Task.checkCancellation()
+        guard generation == gen, connectionLifetime.allows(permit) else { throw TransportError.unauthorized("The account changed") }
+    }
+    private func finishedImport(_ id: UUID) { importTasks[id] = nil }
+
+    // MARK: - Raw calls
+
+    private enum CallKind { case query, mutation, action }
+    private func isCurrent(_ gen: Int) -> Bool { generation == gen }
+
+    /// One-shot paths have the same retirement behavior as subscriptions and the outbox.
+    /// Capture the connection before auth setup can suspend and never follow a later owner.
+    private func call(_ kind: CallKind, _ name: String, _ args: [String: JSONValue], permit: LiveConnectionPermit? = nil) async throws -> Data {
+        let gen = generation
+        let connection = transport
+        let permit = permit ?? captureConnectionPermit()
+        guard connectionLifetime.allows(permit) else { throw TransportError.unauthorized("The account changed") }
+        await authIfNeeded()
+        guard generation == gen, connectionLifetime.allows(permit) else { throw TransportError.unauthorized("The account changed") }
+        do {
+            let data = switch kind {
+            case .query: try await connection.query(name, args)
+            case .mutation: try await connection.mutation(name, args)
+            case .action: try await connection.action(name, args)
+            }
+            guard generation == gen, connectionLifetime.allows(permit) else { throw TransportError.unauthorized("The account changed") }
+            return data
+        } catch {
+            _ = await endSessionIfNeeded(error, gen: gen)
+            throw error
+        }
+    }
+
+    /// A mutation on this store's connection, as whoever's signed in, answered as raw JSON. For
+    /// clients that bring their own models: Chef, through the app's `ChefConnection`.
+    public func rawMutation(_ name: String, _ args: [String: JSONValue]) async throws -> Data {
+        try await call(.mutation, name, args)
+    }
+
+    public func rawMutation(_ name: String, _ args: [String: JSONValue], permit: LiveConnectionPermit) async throws -> Data {
+        guard connectionLifetime.allows(permit) else { throw TransportError.unauthorized("The account changed") }
+        return try await call(.mutation, name, args, permit: permit)
+    }
+
+    /// A live query on this store's connection, as raw JSON. It finishes with an error when the
+    /// function throws or the account changes (a new connection), so ask again after that.
+    public func rawSubscribe(_ name: String, _ args: [String: JSONValue]) async -> AsyncThrowingStream<Data, Error> {
+        await rawSubscribe(name, args, permit: captureConnectionPermit())
+    }
+
+    public func rawSubscribe(_ name: String, _ args: [String: JSONValue], permit: LiveConnectionPermit) async -> AsyncThrowingStream<Data, Error> {
+        guard connectionLifetime.allows(permit) else { return AsyncThrowingStream { $0.finish(throwing: TransportError.unauthorized("The account changed")) } }
+        let gen = generation
+        let connection = transport
+        await authIfNeeded()
+        guard generation == gen, connectionLifetime.allows(permit) else { return AsyncThrowingStream { $0.finish(throwing: TransportError.unauthorized("The account changed")) } }
+        let upstream = connection.subscribe(name, args)
+        return AsyncThrowingStream { continuation in
+            let task = Task { [weak self] in
+                do {
+                    for try await data in upstream {
+                        guard await self?.isCurrent(gen) == true, self?.connectionLifetime.allows(permit) == true else { throw TransportError.unauthorized("The account changed") }
+                        continuation.yield(data)
+                    }
+                    continuation.finish()
+                } catch {
+                    _ = await self?.endSessionIfNeeded(error, gen: gen)
                     continuation.finish(throwing: error)
                 }
             }
@@ -1150,26 +1349,10 @@ public actor LiveStore: PoddleDataSource {
         }
     }
 
-    // MARK: - Raw calls
-
-    /// A mutation on this store's connection, as whoever's signed in, answered as raw JSON. For
-    /// clients that bring their own models: Chef, through the app's `ChefConnection`.
-    public func rawMutation(_ name: String, _ args: [String: JSONValue]) async throws -> Data {
-        await authIfNeeded()
-        return try await transport.mutation(name, args)
-    }
-
-    /// A live query on this store's connection, as raw JSON. It finishes with an error when the
-    /// function throws or the account changes (a new connection), so ask again after that.
-    public func rawSubscribe(_ name: String, _ args: [String: JSONValue]) async -> AsyncThrowingStream<Data, Error> {
-        await authIfNeeded()
-        return transport.subscribe(name, args)
-    }
-
     private func authIfNeeded() async {
-        guard authPending, userId != nil else { return }
-        authPending = false
-        await transport.setAuth(auth)
+        guard userId != nil else { return }
+        if signingIn == nil { signingIn = Task { [transport, auth] in await transport.setAuth(auth) } }
+        await signingIn?.value
     }
 
     // MARK: - Chapters
@@ -1188,8 +1371,12 @@ public actor LiveStore: PoddleDataSource {
 
     /// Podcasting 2.0 JSON chapters. Embedded ID3/MP4 chapters come from the downloaded file.
     public func chapters(for episode: Episode) async -> [Chapter] {
+        let gen = generation
+        let permit = captureConnectionPermit()
+        let requests = chapterRequests
+        guard connectionLifetime.allows(permit) else { return [] }
         guard let s = episode.chaptersURL, let url = URL(string: s),
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = try? await requests.data(from: url), generation == gen, connectionLifetime.allows(permit),
               let file = try? JSONDecoder().decode(ChapterFile.self, from: data) else { return [] }
         let items = file.chapters.sorted { $0.startTime < $1.startTime }
         return items.enumerated().map { i, c in

@@ -151,7 +151,7 @@ import Testing
         #expect(ReviewCardState.showing.after(.wroteReview) == .reviewed)
         #expect(ReviewCardState.showing.after(.sentFeedback) == .sentFeedback)
         for end in [ReviewCardState.dismissed, .reviewed, .sentFeedback] {
-            for event in [ReviewCardState.Event.becameEligible, .closed, .wroteReview, .sentFeedback] {
+            for event in [ReviewCardState.Event.becameEligible, .closed, .wroteReview, .sentFeedback, .accountDeleted] {
                 #expect(end.after(event) == nil)
             }
         }
@@ -183,6 +183,33 @@ import Testing
         // A new year's saved hours start again.
         prompt.noteStats(year: 2027, currentStreakDays: 14, savedSeconds: 3600)
         #expect(prompt.moments.count == 3)
+    }
+
+    @Test func deletingTheAccountForgetsItsListeningButNotThatWeAsked() {
+        let prompt = makePrompt()
+        prompt.noteStats(year: 2025, currentStreakDays: 0, savedSeconds: 5 * 3600)
+        prompt.noteStats(year: 2026, currentStreakDays: 7, savedSeconds: 3600)
+        clock.advance(days: 8)
+        prompt.recordHappyMoment()
+        #expect(prompt.showsCard)
+        prompt.didRequestReview()
+        let asked = prompt.lastRequest
+        prompt.recordHappyMoment()
+        #expect(prompt.isPending)
+
+        prompt.forgetListening()
+        for prompt in [prompt, makePrompt()] {
+            #expect(prompt.moments.isEmpty)
+            #expect(!prompt.isPending)
+            #expect(prompt.lastRequest == asked)
+            // Their listening earned the card, so it goes too.
+            #expect(prompt.cardState == .notYetEligible)
+        }
+        let left = defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("reviewPrompt.") }
+        #expect(left.sorted() == ["reviewPrompt.card", "reviewPrompt.firstLaunch", "reviewPrompt.lastRequest"])
+        // The next person's own milestones count from the start.
+        prompt.noteStats(year: 2026, currentStreakDays: 3, savedSeconds: 0)
+        #expect(prompt.moments.count == 1)
     }
 
     @Test func forcedCardShowsAndCloses() {

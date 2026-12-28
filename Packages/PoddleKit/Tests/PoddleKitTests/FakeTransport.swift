@@ -46,11 +46,15 @@ final class FakeTransport: ConvexTransport, @unchecked Sendable {
     /// How long each query takes, to keep a sync pass in flight.
     var queryDelay: Duration { get { locked { _queryDelay } } set { locked { _queryDelay = newValue } } }
     private var _queryDelay: Duration = .zero
+    /// Queries go out but aren't answered until this is false again.
+    var queriesHeld: Bool { get { locked { _queriesHeld } } set { locked { _queriesHeld = newValue } } }
+    private var _queriesHeld = false
 
     func query(_ name: String, _ args: [String: JSONValue]) async throws -> Data {
         guard online else { throw TransportError.network("offline") }
         locked { _queries.append(Call(name: name, args: args)) }
         if queryDelay > .zero { try await Task.sleep(for: queryDelay) }
+        while queriesHeld { try await Task.sleep(for: .milliseconds(5)) }
         return respond(name, args)
     }
 
@@ -87,6 +91,13 @@ final class FakeTransport: ConvexTransport, @unchecked Sendable {
         for s in subs { s.yield(data) }
     }
 
+    /// Ends every subscription to `name` with an error, as the real client does when the function throws.
+    func fail(_ name: String, _ error: any Error) {
+        for s in locked({ subscribers.removeValue(forKey: name) ?? [] }) { s.finish(throwing: error) }
+    }
+
+    func subscriberCount(_ name: String) -> Int { locked { subscribers[name]?.count ?? 0 } }
+
     func connectionStates() -> AsyncStream<Bool> {
         let (stream, continuation) = AsyncStream.makeStream(of: Bool.self)
         let up = locked { connection[UUID()] = continuation; return _online }
@@ -117,5 +128,5 @@ func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
 }
 
 func tempDisk() -> LiveDisk {
-    LiveDisk(directory: FileManager.default.temporaryDirectory.appending(path: "poddle-tests-\(UUID().uuidString)"))
+    LiveDisk(directory: FileManager.default.temporaryDirectory.appending(path: "poddle-tests-\(UUID().uuidString) Application Support"))
 }

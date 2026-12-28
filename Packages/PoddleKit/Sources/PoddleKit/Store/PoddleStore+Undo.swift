@@ -3,6 +3,7 @@ import Foundation
 /// How some episodes stood before a destructive action (archive, mark played, remove from Up Next,
 /// unsubscribe, clear the queue…), so the Undo toast can put them back where they were.
 public struct RestorePoint: Sendable, Hashable {
+    public let accountGeneration: Int
     /// Each episode's state beforehand.
     public let states: [String: EpisodeState]
     /// The whole queue's order beforehand, so removed items go back between the same neighbours.
@@ -10,9 +11,16 @@ public struct RestorePoint: Sendable, Hashable {
     /// The episode that was pinned as playing beforehand, if any, so Undo restores its pin too.
     public let pinnedEpisodeId: String?
 
-    public init(states: [String: EpisodeState], queue: [String], pinnedEpisodeId: String? = nil) {
+    public init(accountGeneration: Int, states: [String: EpisodeState], queue: [String], pinnedEpisodeId: String? = nil) {
+        self.accountGeneration = accountGeneration
         self.states = states; self.queue = queue; self.pinnedEpisodeId = pinnedEpisodeId
     }
+}
+
+public struct DeferredDownloadRemoval: Sendable, Hashable {
+    let id: UUID
+    let episodeId: String
+    let accountGeneration: Int
 }
 
 extension PoddleStore {
@@ -21,6 +29,7 @@ extension PoddleStore {
     /// Remembers these episodes' state and the queue order, before changing them.
     public func restorePoint(_ episodeIds: some Sequence<String>) -> RestorePoint {
         RestorePoint(
+            accountGeneration: accountGeneration,
             states: Dictionary(episodeIds.map { ($0, liveState($0)) }, uniquingKeysWith: { a, _ in a }),
             queue: snapshot.queue.map(\.episodeId),
             pinnedEpisodeId: snapshot.queue.first(where: \.pinned)?.episodeId
@@ -47,6 +56,7 @@ extension PoddleStore {
     /// position, and their place in Up Next (between the nearest neighbours that are still queued).
     /// Uses the ordinary mutations, so it syncs like any other edit.
     public func restore(_ point: RestorePoint) {
+        guard point.accountGeneration == accountGeneration else { return }
         for (id, old) in point.states.sorted(by: { $0.key < $1.key }) {
             let current = snapshot.state(id)
             if old.archived != current.archived { perform(.setArchived(episodeId: id, old.archived)) }
@@ -88,19 +98,36 @@ extension PoddleStore {
             feedURL: p.feedURL, title: p.title, author: p.author, appleId: p.appleId, artworkURL: p.artworkURL, isPrivate: p.isPrivate)))
     }
 
+    public func resubscribe(_ podcastId: String, restoring point: RestorePoint) {
+        guard point.accountGeneration == accountGeneration else { return }
+        resubscribe(podcastId)
+        restore(point)
+    }
+
     // MARK: - Delayed download removal
 
     /// Hides a download straight away but keeps the file until `commitDownloadRemoval`, so undoing
     /// costs nothing.
-    public func removeDownloadLater(_ episodeId: String) { pendingDownloadRemovals.insert(episodeId) }
+    @discardableResult public func removeDownloadLater(_ episodeId: String) -> DeferredDownloadRemoval {
+        let removal = DeferredDownloadRemoval(id: UUID(), episodeId: episodeId, accountGeneration: accountGeneration)
+        deferredDownloadRemovals[episodeId] = removal
+        pendingDownloadRemovals.insert(episodeId)
+        return removal
+    }
 
     /// Undo: the download comes back as it was.
-    public func cancelDownloadRemoval(_ episodeId: String) { pendingDownloadRemovals.remove(episodeId) }
+    public func cancelDownloadRemoval(_ removal: DeferredDownloadRemoval) {
+        guard removal.accountGeneration == accountGeneration, deferredDownloadRemovals[removal.episodeId] == removal else { return }
+        deferredDownloadRemovals[removal.episodeId] = nil
+        pendingDownloadRemovals.remove(removal.episodeId)
+    }
 
     /// The toast expired: delete the file (or cancel the download) for real.
-    public func commitDownloadRemoval(_ episodeId: String) {
-        guard pendingDownloadRemovals.remove(episodeId) != nil else { return }
-        removeDownload(episodeId)
+    public func commitDownloadRemoval(_ removal: DeferredDownloadRemoval) {
+        guard removal.accountGeneration == accountGeneration, deferredDownloadRemovals[removal.episodeId] == removal else { return }
+        deferredDownloadRemovals[removal.episodeId] = nil
+        guard pendingDownloadRemovals.remove(removal.episodeId) != nil else { return }
+        removeDownload(removal.episodeId)
     }
 
     // MARK: - "Customize for <show>"

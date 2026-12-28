@@ -19,6 +19,12 @@ final class ImportSteps: StepModule {
             try w.waitFor("import.seeStats", timeout: 90, "the finished import")
         }
 
+        s.then("Poddle removes the uploaded export") { w, _ in
+            try w.eventually("the uploaded export is released", timeout: 15) {
+                (try w.call("importSourceReleased", ["email": w.email])["released"] as? Bool) == true
+            }
+        }
+
         s.then("{string} is one of their past shows") { w, a in
             try w.eventually("\(a.string(0)) in past shows", timeout: 20) {
                 (try w.call("pastShows", ["email": w.email])["shows"] as? [String] ?? []).contains(a.string(0))

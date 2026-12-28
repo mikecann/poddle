@@ -30,9 +30,10 @@ private func makeStore(_ fake: FakeTransport, _ disk: LiveDisk, clock: TickingCl
         try await first.send(.setStarred(episodeId: "ep1", true))
         try await first.send(.enqueue(episodeId: "ep2", position: .last))
         try await first.send(.setPlayed(episodeId: "ep3", true))
+        // Stopped first, so another try offline can't count itself in between.
+        await first.stop()
         let queued = await first.pendingEntries
         #expect(queued.count == 3)
-        await first.stop()
         #expect(fake.mutations.isEmpty)
 
         // Relaunch, still offline: the outbox is back, and the cached snapshot shows the actions.
@@ -50,7 +51,7 @@ private func makeStore(_ fake: FakeTransport, _ disk: LiveDisk, clock: TickingCl
         #expect(fake.mutations.map(\.name) == ["episodes:setStarredState", "queue:add", "episodes:setPlayedState"])
         #expect(fake.mutations.map { $0.args["at"] } == queued.map { .number($0.at) })
         #expect(fake.mutations.allSatisfy { $0.args["token"] == nil })
-        #expect(await (fake.auth as? FixedToken)?.token == "mike-token")
+        #expect(await fake.auth?.accessToken(forceRefresh: false) == "mike-token")
         #expect(fake.mutations[1].args["position"] == "bottom")
         #expect(disk.loadOutbox().pending.isEmpty)
         await second.stop()
@@ -151,7 +152,7 @@ private func makeStore(_ fake: FakeTransport, _ disk: LiveDisk, clock: TickingCl
         try FileManager.default.createDirectory(at: disk.directory, withIntermediateDirectories: true)
         try Data("{\"pending\": [".utf8).write(to: disk.outboxURL)
         #expect(disk.loadOutbox().pending.isEmpty)
-        let names = try FileManager.default.contentsOfDirectory(atPath: disk.directory.path())
+        let names = try FileManager.default.contentsOfDirectory(atPath: disk.directory.path(percentEncoded: false))
         #expect(names.contains { $0.hasPrefix("outbox-unreadable-") })
     }
 
@@ -161,7 +162,7 @@ private func makeStore(_ fake: FakeTransport, _ disk: LiveDisk, clock: TickingCl
         try FileManager.default.createDirectory(at: disk.directory, withIntermediateDirectories: true)
         try Data(#"{"version":2,"entries":[{"id":"x"}]}"#.utf8).write(to: disk.outboxURL)
         #expect(disk.loadOutbox().pending.isEmpty)
-        #expect(!FileManager.default.fileExists(atPath: disk.outboxURL.path()))
+        #expect(!FileManager.default.fileExists(atPath: disk.outboxURL.path(percentEncoded: false)))
     }
 
     @Test func anOlderSaveOfOursDoesntHideANewerPositionFromElsewhere() {
@@ -210,9 +211,8 @@ private func makeStore(_ fake: FakeTransport, _ disk: LiveDisk, clock: TickingCl
         let store = makeStore(fake, disk)
         _ = await store.snapshots()
         @Sendable func syncs() -> Int { fake.queries.filter { $0.name == "sync:changes" }.count }
-        // Let the first catch-up finish.
-        #expect(await eventually { syncs() > 0 })
-        try await Task.sleep(for: .milliseconds(100))
+        // The first query starting does not mean all seven tables have finished.
+        #expect(await eventually { await store.cachedState.syncedAt != nil })
         let before = syncs()
 
         try await store.send(.savePosition(episodeId: "ep1", position: 10, device: "x"))
@@ -407,7 +407,8 @@ private func makeStore(_ fake: FakeTransport, _ disk: LiveDisk, clock: TickingCl
         var latest = LibrarySnapshot()
         for await s in stream {
             latest = s
-            if s.queue.count == 1 && s.podcasts["p1"] != nil { break }
+            // The queue's own copy of the show has less in it, and either can come first.
+            if s.queue.count == 1 && s.podcasts["p1"]?.appleId != nil { break }
         }
         #expect(latest.podcasts["p1"]?.appleId == "617416468")
         #expect(latest.state("e1").position == 120)
@@ -448,6 +449,36 @@ private func makeStore(_ fake: FakeTransport, _ disk: LiveDisk, clock: TickingCl
         fake.push("podcasts:list", library("Beta", checked: 5))
         #expect(await eventually { await titles.all.last == "Beta" })
         #expect(await titles.all.count == before + 1)
+        reader.cancel()
+        await store.stop()
+    }
+}
+
+@Suite struct LiveQueryRecoveryTests {
+    /// Convex's own hiccups end a live query with an error too. It has to ask again, or that
+    /// screen stops updating until the app's next launch.
+    @Test(arguments: [
+        TransportError.server("[Request ID: 1] Server Error"), .refused(code: "busy", message: "Try again soon"),
+        .network("dropped"), .unauthorized("expired"),
+    ])
+    func aLiveQueryCarriesOnAfterAnError(_ error: TransportError) async throws {
+        let fake = FakeTransport()
+        let disk = tempDisk()
+        defer { disk.erase() }
+        let store = makeStore(fake, disk)
+        let stream = await store.snapshots()
+        let titles = Titles()
+        let reader = Task { for await s in stream { if let t = s.podcasts["p1"]?.title { await titles.add(t) } } }
+        #expect(await eventually { fake.subscriberCount("podcasts:list") == 1 })
+        for _ in 1...2 {
+            fake.fail("podcasts:list", error)
+            #expect(await eventually { fake.subscriberCount("podcasts:list") == 1 })
+        }
+        fake.push("podcasts:list", """
+        [{"_id":"p1","_creationTime":1,"feedUrl":"https://a.example/feed","title":"Alpha","isPrivate":false,"subscribed":true,
+          "subscriptionUpdatedAt":1,"episodeCount":1,"createdAt":1,"updatedAt":1}]
+        """)
+        #expect(await eventually { await titles.all.last == "Alpha" })
         reader.cancel()
         await store.stop()
     }
@@ -677,7 +708,7 @@ private actor Titles {
         fake.online = true
         #expect(await eventually { await store.pendingEntries.isEmpty })
         #expect(fake.mutations.map(\.name) == ["episodes:setStarredState"])
-        #expect(await (fake.auth as? FixedToken)?.token == "m")
+        #expect(await fake.auth?.accessToken(forceRefresh: false) == "m")
         #expect(LiveDisk(directory: root.appending(path: "ana")).loadOutbox().pending.count == 1)
         await store.stop()
     }
@@ -714,12 +745,12 @@ private actor Titles {
         let live = makeStore(fake, disk)
         let store = await MainActor.run { PoddleStore(dataSource: live, deviceId: "device-1") }
 
-        #expect(await store.loadShared(.episode(id: "e9", startAt: 30)))
+        #expect(await store.loadShared(.episode(id: "e9", startAt: 30)) == true)
         await MainActor.run {
             #expect(store.item("e9")?.episode.title == "Shared")
             #expect(store.podcast("p9")?.subscribed == false)
         }
-        #expect(await store.loadShared(.show(id: "p9")))
+        #expect(await store.loadShared(.show(id: "p9")) == true)
         await MainActor.run { #expect(store.podcast("p9")?.feedURL == "https://b.example/feed") }
         // Private feeds and unknown ids come back null from the server.
         #expect(await store.loadShared(.episode(id: "nope", startAt: nil)) == false)
@@ -739,7 +770,7 @@ private actor Titles {
         let reply = try await store.rawMutation("chef:submitRequest", ["title": "Footer text"])
         #expect(String(decoding: reply, as: UTF8.self) == "true")
         #expect(fake.mutations == [.init(name: "chef:submitRequest", args: ["title": "Footer text"])])
-        #expect((fake.auth as? FixedToken)?.token == "mike-token")
+        #expect(await fake.auth?.accessToken(forceRefresh: false) == "mike-token")
 
         fake.push("chef:amAdmin", "true")
         var updates = await store.rawSubscribe("chef:amAdmin", [:]).makeAsyncIterator()

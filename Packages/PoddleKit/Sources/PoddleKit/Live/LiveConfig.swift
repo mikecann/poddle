@@ -63,11 +63,17 @@ enum Keychain {
     }
 
     static func readData(service: String, account: String) -> Data? {
+        try? readDataChecked(service: service, account: account)
+    }
+
+    static func readDataChecked(service: String, account: String) throws -> Data? {
         var q = query(service, account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return nil }
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
         return out as? Data
     }
 
@@ -80,13 +86,18 @@ enum Keychain {
     }
 
     static func writeData(service: String, account: String, _ data: Data) {
-        let status = SecItemUpdate(query(service, account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        try? writeDataChecked(service: service, account: account, data)
+    }
+
+    static func writeDataChecked(service: String, account: String, _ data: Data) throws {
+        var status = SecItemUpdate(query(service, account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
             var q = query(service, account)
             q[kSecValueData as String] = data
             q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            SecItemAdd(q as CFDictionary, nil)
+            status = SecItemAdd(q as CFDictionary, nil)
         }
+        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
 
     static func delete(service: String, account: String) { SecItemDelete(query(service, account) as CFDictionary) }

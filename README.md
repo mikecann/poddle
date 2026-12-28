@@ -151,6 +151,10 @@ Share links (Debug): `-PoddleOpenURL <url>` opens a website link at launch as if
 
 End-to-end tests (Debug): `-PoddleConvexURL <url>` and `-PoddleSiteURL <url>` point the app at another backend (the e2e suite's local one), `-PoddleResetState YES` starts as a fresh install (signs out and wipes caches, outbox, downloads and preferences), `-PoddleImportFile <path>` stands in for picking an Overcast export in the file picker, `-PoddleUndoSeconds <n>` changes how long Undo toasts stay, and `-showPoddle NO` hides the companion. `docs/testing.md` has the details.
 
+Deletion scenarios use `-PoddleDropDeletionReply YES` to lose the reply after the real transaction commits, `-PoddlePauseDeletionCleanup YES` to interrupt the local wipe, `-PoddleSeedDeletionFiles YES` for audio/artwork/session files to erase, and `-PoddleVerifyDeletionUserId <id>` to check the retired account's files after relaunch. These hooks are absent from Release builds.
+
+The owner-isolation scenarios pass `-PoddlePendingDeletedOwner <id>` and `-PoddlePendingDeletionReceipt <capability>`, then `-PoddleReleaseOldReceiptWhilePlaying YES` releases that real receipt after the next account starts playing. `-PoddleFailRetiredCleanup YES` leaves the old cleanup pending to check that the current account stays connected. `-PoddleExpireSessionWhilePlaying YES`, `-PoddleDelayAccountTeardown YES` and `-PoddleVerifyRetainedUserId <id>` check ordinary session expiry after the live actor retires first. These are Debug-only local test hooks.
+
 Smaller ones: `-PoddlePaused YES` stops a mock screenshot run starting playback, `-PoddleAutoplay YES` starts the real engine playing at launch, and `-PoddleQuery <text>` pre-fills Discover.
 
 ### Brand

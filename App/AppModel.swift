@@ -81,7 +81,13 @@ final class AppModel {
     var nowPlayingAfterSheet = false
     var nowPlayingPage: NowPlayingPage = .player
     /// The Undo toast for destructive actions.
-    let undo = UndoCenter()
+    let undo = UndoCenter(duration: {
+        #if DEBUG
+        let seconds = UserDefaults.standard.double(forKey: "PoddleUndoSeconds")
+        if seconds > 0 { return .seconds(seconds) }
+        #endif
+        return .seconds(5)
+    }())
     /// What Poddle, the companion, is up to.
     let companion = CompanionModel()
     /// When to ask for an App Store rating, and the Up Next card (ReviewPromptDirector, ReviewCard).
@@ -103,9 +109,6 @@ final class AppModel {
     var linkStarts: [String: Double] = [:]
     /// A shared link that went nowhere (a private feed's, or a deleted episode).
     var linkNotFound = false
-    /// Whose cache, outbox and downloads to wipe from this device once the store has switched
-    /// away from them (they just deleted their account; `PoddleApp.accountChanged`).
-    var wipeAfterSignOut: String?
 
     init() {
         // Before ReviewPrompt records this launch: has Poddle run here before? If not, this is a
@@ -122,6 +125,22 @@ final class AppModel {
     func replayWhatsNew() {
         whatsNew.replayLatest()
         if whatsNew.tourOnScreen != nil { sheet = .whatsNew }
+    }
+
+    /// Someone signed in or out: nothing the last person had open or was asked is there for the next.
+    func clearForAccountChange() {
+        paths = [:]
+        tab = .upNext
+        sheet = nil
+        nowPlayingSheet = nil
+        nowPlayingAfterSheet = false
+        showNowPlaying = false
+        showYearInReview = false
+        mobilePromptEpisodeId = nil
+        linkStarts = [:]
+        linkNotFound = false
+        // Up Next's Edit goes with its screen, which doesn't say so.
+        upNextEditing = false
     }
 
     /// Opens Now Playing from anywhere. From a sheet (the episode page opened by a share link)
@@ -158,7 +177,9 @@ final class AppModel {
     func open(_ url: URL, store: PoddleStore) {
         guard let target = ShareLinks.parse(url) else { return }
         Task {
-            guard await store.loadShared(target) else {
+            // Nil: whoever opened it has signed out, and it isn't for the next person.
+            guard let found = await store.loadShared(target) else { return }
+            guard found else {
                 linkNotFound = true
                 return
             }

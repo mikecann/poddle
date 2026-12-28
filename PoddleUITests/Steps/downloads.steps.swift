@@ -13,6 +13,11 @@ final class DownloadsSteps: StepModule {
             try downloaded(w, a.string(0))
         }
 
+        s.when("they reopen Poddle with their saved account") { w, _ in
+            w.launch(signedInAs: nil, fresh: false)
+            try w.waitFor("tab.upNext", timeout: 20, "the saved account's library")
+        }
+
         s.when("they remove the download of {string}") { w, a in
             try w.rowMenu(a.string(0), choose: "Remove download")
             try w.waitFor("undoToast", timeout: 10, "the Undo toast")

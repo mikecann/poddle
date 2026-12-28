@@ -86,11 +86,20 @@ public struct WhatsNewTour: Equatable, Sendable, Identifiable {
     /// The newest shipped time (the server's) of the Chef requests on it. Closing the tour marks
     /// Chef seen up to here. Nil when there were none, or Chef didn't answer.
     public var chefSeenUpToMs: Double?
+    /// How many of `pages` came from Chef. They're the last ones.
+    public var chefPageCount: Int
 
-    public init(pages: [WhatsNewPage], detailsUrl: URL? = nil, chefSeenUpToMs: Double? = nil) {
+    public init(pages: [WhatsNewPage], detailsUrl: URL? = nil, chefSeenUpToMs: Double? = nil, chefPageCount: Int = 0) {
         self.pages = pages
         self.detailsUrl = detailsUrl
         self.chefSeenUpToMs = chefSeenUpToMs
+        self.chefPageCount = chefPageCount
+    }
+
+    /// The release's pages on their own, or nil when there are none.
+    public var withoutChefPages: WhatsNewTour? {
+        let pages = pages.dropLast(chefPageCount)
+        return pages.isEmpty ? nil : WhatsNewTour(pages: Array(pages), detailsUrl: detailsUrl)
     }
 }
 
@@ -168,7 +177,7 @@ public enum WhatsNewRules {
     public static func findTour(release: WhatsNewRelease?, chefPages: [WhatsNewPage], chefSeenUpToMs: Double?) -> WhatsNewTour? {
         let pages = (release?.pages ?? []) + chefPages
         guard !pages.isEmpty else { return nil }
-        return WhatsNewTour(pages: pages, detailsUrl: release?.detailsUrl, chefSeenUpToMs: chefSeenUpToMs)
+        return WhatsNewTour(pages: pages, detailsUrl: release?.detailsUrl, chefSeenUpToMs: chefSeenUpToMs, chefPageCount: chefPages.count)
     }
 
     /// What counts as seen the first time the tour looks on this device. A fresh install has seen

@@ -13,6 +13,11 @@ Feature: Downloads
     When they download "Breakfast in C" from its menu
     Then "Breakfast in C" shows as downloaded
 
+  Scenario: Reopening Poddle keeps this account's downloaded episodes
+    Given they've downloaded "Breakfast in C"
+    When they reopen Poddle with their saved account
+    Then "Breakfast in C" shows as downloaded
+
   Scenario: Delete a download, then Undo keeps it
     Given they've downloaded "Breakfast in C"
     When they remove the download of "Breakfast in C"

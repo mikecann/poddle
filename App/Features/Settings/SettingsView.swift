@@ -309,14 +309,12 @@ struct SettingsView: View {
     /// Deletes the account on the server and signs out. `PoddleApp.accountChanged` then wipes
     /// this person's cache, outbox and downloads once the store has let go of them.
     private func deleteAccount() {
-        guard let account, let userId = account.userId else { return }
+        guard let account, account.userId != nil else { return }
         deleting = true
-        app.wipeAfterSignOut = userId
         Task {
             do {
                 try await account.deleteAccount()
             } catch {
-                app.wipeAfterSignOut = nil
                 deleteError = error.localizedDescription
             }
             deleting = false

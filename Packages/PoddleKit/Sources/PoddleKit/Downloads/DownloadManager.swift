@@ -8,6 +8,8 @@ public struct DownloadRecord: Codable, Sendable, Hashable {
 
     public var episodeId: String
     public var remoteURL: String
+    /// A background task must carry this persisted token before its callbacks may write files.
+    public var transferId: String?
     public var state: State
     public var bytesWritten: Int64 = 0
     public var bytesExpected: Int64 = 0
@@ -37,6 +39,7 @@ extension DownloadRecord {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         episodeId = try c.decode(String.self, forKey: .episodeId)
         remoteURL = try c.decode(String.self, forKey: .remoteURL)
+        transferId = try c.decodeIfPresent(String.self, forKey: .transferId)
         bytesWritten = try c.decodeIfPresent(Int64.self, forKey: .bytesWritten) ?? 0
         bytesExpected = try c.decodeIfPresent(Int64.self, forKey: .bytesExpected) ?? 0
         fileName = try c.decodeIfPresent(String.self, forKey: .fileName)
@@ -90,6 +93,8 @@ public final class DownloadProgress {
 @MainActor
 @Observable
 public final class DownloadManager {
+    public typealias TaskEnumerator = @Sendable (@escaping @Sendable ([URLSessionTask]) -> Void) -> Void
+
     public static let sessionIdentifier = "com.mikecann.poddle.downloads"
     /// More at once just splits the bandwidth, so the top of Up Next lands later. Only while the
     /// app's in the foreground (`setInForeground`).
@@ -100,7 +105,8 @@ public final class DownloadManager {
     public private(set) var records: [String: DownloadRecord] = [:]
     public private(set) var settings: DownloadSettings
     public private(set) var network: NetworkPath = .wifi
-    public let directory: URL
+    public private(set) var directory: URL
+    public private(set) var ownerKey: String
 
     /// A file landed: `(episodeId, fileURL)`. The app hands it to the player and measures loudness.
     @ObservationIgnored public var onFileReady: ((String, URL) -> Void)?
@@ -109,6 +115,8 @@ public final class DownloadManager {
     @ObservationIgnored public var now: () -> Date
 
     @ObservationIgnored private var session: URLSession!
+    @ObservationIgnored private let taskEnumerator: TaskEnumerator?
+    @ObservationIgnored private let delegate: SessionDelegate
     @ObservationIgnored private var tasks: [String: URLSessionDownloadTask] = [:]
     /// Tasks cancelled on purpose (paused, removed), whose cancellation error should be ignored.
     @ObservationIgnored private var cancelled = Set<Int>()
@@ -126,29 +134,40 @@ public final class DownloadManager {
     @ObservationIgnored private var order: [String: Int] = [:]
     /// False once the app leaves the foreground (`setInForeground`), which lifts the two-at-a-time cap.
     @ObservationIgnored private var inForeground = true
+    @ObservationIgnored private var cleanupGeneration = 0
+    private enum OwnerPhase { case ready, switching, suspended }
+    @ObservationIgnored private var ownerPhase = OwnerPhase.ready
+    @ObservationIgnored private var ownerSwitchVersion = 0
+    @ObservationIgnored private var ownerIsCurrent: @Sendable () -> Bool
+
+    public var hasActiveOwner: Bool { ownerPhase == .ready && ownerIsCurrent() && delegate.permitsFiles(in: directory) }
 
     private static let settingsKey = "PoddleDownloadSettings"
 
     public init(
-        directory: URL? = nil, configuration: URLSessionConfiguration? = nil,
+        directory: URL? = nil, ownerKey: String? = nil,
+        ownerIsCurrent: @escaping @Sendable () -> Bool = { true }, retirementURL: URL? = nil,
+        configuration: URLSessionConfiguration? = nil,
         monitor: (any NetworkMonitoring)? = SystemNetworkMonitor(), defaults: UserDefaults = .standard,
+        taskEnumerator: TaskEnumerator? = nil,
         now: @escaping () -> Date = Date.init
     ) {
         let dir = directory ?? Self.defaultDirectory
         self.directory = dir
+        let ownerKey = ownerKey ?? dir.standardizedFileURL.path()
+        self.ownerKey = ownerKey
+        self.ownerIsCurrent = ownerIsCurrent
+        delegate = SessionDelegate(directory: dir, ownerKey: ownerKey, ownerIsCurrent: ownerIsCurrent, retirementURL: retirementURL)
         self.monitor = monitor
         self.defaults = defaults
+        self.taskEnumerator = taskEnumerator
         self.now = now
         if let data = defaults.data(forKey: Self.settingsKey), let saved = try? JSONDecoder().decode(DownloadSettings.self, from: data) {
             settings = saved
         } else {
             settings = DownloadSettings()
         }
-        try? FileManager.default.createDirectory(at: dir.appending(path: ".resume"), withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        var mutableDir = dir
-        try? mutableDir.setResourceValues(values)
+        Self.prepareDirectory(dir)
         loadRecords()
 
         let config = configuration ?? {
@@ -157,7 +176,7 @@ public final class DownloadManager {
             c.isDiscretionary = false
             return c
         }()
-        let delegate = SessionDelegate(directory: dir) { [weak self] event in
+        delegate.send = { [weak self] event in
             Task { @MainActor in self?.handle(event) }
         }
         session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
@@ -168,8 +187,95 @@ public final class DownloadManager {
         scheduleExpiry()
     }
 
+    private static func prepareDirectory(_ directory: URL) {
+        try? FileManager.default.createDirectory(at: directory.appending(path: ".resume"), withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var directory = directory
+        try? directory.setResourceValues(values)
+    }
+
     public static var defaultDirectory: URL {
         URL.applicationSupportDirectory.appending(path: "Downloads", directoryHint: .isDirectory)
+    }
+
+    /// Stop the previous owner's background work before exposing another owner's files.
+    /// Completed files and requested downloads stay in the previous owner's directory.
+    public func switchOwner(to directory: URL, ownerKey: String,
+                            ownerIsCurrent: @escaping @Sendable () -> Bool = { true }, retirementURL: URL? = nil) async {
+        guard self.directory != directory || self.ownerKey != ownerKey || !hasActiveOwner else { return }
+        let persistPrevious = ownerPhase == .ready
+        ownerSwitchVersion += 1
+        let version = ownerSwitchVersion
+        ownerPhase = .switching
+        cleanupGeneration += 1
+        delegate.retire(tasks.values.map(\.taskIdentifier))
+        for id in records.keys where records[id]?.state != .done {
+            records[id]?.state = .queued
+            records[id]?.transferId = nil
+        }
+        if persistPrevious { saveRecords(retiring: true) }
+        // The records this build can't read are the previous owner's too: saved in their folder just
+        // now, and never written into the next person's.
+        records = [:]; unreadableRecords = [:]; progressById = [:]; lastProgressUpdate = [:]
+        self.ownerIsCurrent = ownerIsCurrent
+        let all = await allSystemTasks()
+        for task in all { task.task.cancel() }
+        guard version == ownerSwitchVersion else { return }
+        tasks = [:]; cancelled = []; progressById = [:]; lastProgressUpdate = [:]; order = [:]
+        records = [:]
+        self.directory = directory
+        self.ownerKey = ownerKey
+        delegate.bindOwner(directory: directory, ownerKey: ownerKey, ownerIsCurrent: ownerIsCurrent, retirementURL: retirementURL)
+        Self.prepareDirectory(directory)
+        loadRecords()
+        ownerPhase = .ready
+        reattach()
+    }
+
+    /// Runs synchronously when Account retires a session, including background wakes without a
+    /// SwiftUI scene. Preserve ordinary signed-out downloads, but revoke every active transfer.
+    public func suspendOwner() {
+        guard ownerPhase != .suspended else { return }
+        let persist = ownerPhase == .ready
+        ownerPhase = .suspended
+        ownerSwitchVersion += 1
+        cleanupGeneration += 1
+        delegate.retire(tasks.values.map(\.taskIdentifier))
+        for task in tasks.values { task.cancel() }
+        tasks = [:]
+        if persist {
+            for id in records.keys where records[id]?.state != .done {
+                records[id]?.state = .queued
+                records[id]?.transferId = nil
+            }
+            saveRecords(retiring: true)
+        }
+        progressById = [:]; lastProgressUpdate = [:]
+    }
+
+    /// A delayed confirmation for A must not erase or stop the services currently owned by B.
+    /// `otherFiles` are the account's other folders, which make room for its markers on a full disk.
+    public func eraseOwner(directory: URL, ownerKey: String, retirementURL: URL? = nil, otherFiles: [URL] = []) async throws {
+        if directory == self.directory && ownerKey == self.ownerKey {
+            try await cancelAllForAccountDeletion(retirementURL: retirementURL)
+            try eraseForAccountDeletion(retirementURL: retirementURL)
+            return
+        }
+        let retiredOwner = SessionDelegate(directory: directory, ownerKey: ownerKey, retirementURL: retirementURL)
+        try retiredOwner.eraseStoredFiles(otherFiles: otherFiles)
+        let all = await allSystemTasks()
+        for task in all {
+            let identity = DownloadTaskIdentity(task.task.taskDescription)
+            if identity == nil || identity?.ownerKey == ownerKey { task.task.cancel() }
+        }
+        try retiredOwner.eraseStoredFiles()
+    }
+
+    private func allSystemTasks() async -> [UncheckedTask] {
+        await withCheckedContinuation { continuation in
+            enumerateTasks { tasks in continuation.resume(returning: tasks.map(UncheckedTask.init)) }
+        }
     }
 
     // MARK: Reading
@@ -212,7 +318,7 @@ public final class DownloadManager {
     }
 
     public func localFile(for episodeId: String) -> URL? {
-        guard let r = records[episodeId], r.state == .done, let name = r.fileName else { return nil }
+        guard hasActiveOwner, let r = records[episodeId], r.state == .done, let name = r.fileName else { return nil }
         let url = directory.appending(path: name)
         return FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) ? url : nil
     }
@@ -286,6 +392,8 @@ public final class DownloadManager {
 
     /// Cancels every download and deletes every downloaded file (deleting the account).
     public func removeAll() {
+        cleanupGeneration += 1
+        delegate.retire(tasks.values.map(\.taskIdentifier))
         for (_, task) in tasks {
             cancelled.insert(task.taskIdentifier)
             task.cancel()
@@ -294,24 +402,49 @@ public final class DownloadManager {
         for record in records.values {
             if let name = record.fileName { try? FileManager.default.removeItem(at: directory.appending(path: name)) }
         }
-        // Everything in the folder, so files only an unreadable or moved-aside index knew go too.
-        for item in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] {
+        // Everything in the folder, so files only an unreadable or moved-aside index knew go too. Not
+        // the deletion marker: it's what refuses a late callback while the rest is wiped.
+        for item in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            where item.lastPathComponent != SessionDelegate.deletedMarker {
             try? FileManager.default.removeItem(at: item)
         }
         unreadableRecords = [:]
         loadDegraded = false
+        delegate.setIndexDegraded(false)
         try? FileManager.default.removeItem(at: directory.appending(path: ".resume"))
         try? FileManager.default.createDirectory(at: directory.appending(path: ".resume"), withIntermediateDirectories: true)
         records = [:]
         progressById = [:]
         lastProgressUpdate = [:]
-        saveRecords()
+        saveRecords(retiring: true)
+    }
+
+    /// Revoke file authorization before waiting for tasks the system kept across a relaunch.
+    /// Account cleanup keeps its journal until this enumeration and cancellation have finished.
+    public func cancelAllForAccountDeletion(retirementURL: URL? = nil) async throws {
+        try delegate.retireDirectory(in: directory, retirementURL: retirementURL)
+        removeAll()
+        let all = await allSystemTasks()
+        delegate.retire(all.map { $0.task.taskIdentifier })
+        for task in all { task.task.cancel() }
+    }
+
+    /// Unlike ordinary cache maintenance, an account wipe must report a failed filesystem erase.
+    public func eraseForAccountDeletion(retirementURL: URL? = nil) throws {
+        removeAll()
+        try delegate.eraseStoredFiles(in: directory, retirementURL: retirementURL)
     }
 
     public func setLoudness(_ lufs: Double, for episodeId: String) {
-        guard records[episodeId] != nil else { return }
+        guard hasActiveOwner, records[episodeId] != nil else { return }
         records[episodeId]?.loudness = lufs
         saveRecords()
+    }
+
+    /// A detached measurement belongs to the exact file and owner that started it.
+    public func setLoudness(_ lufs: Double, for episodeId: String, ownerKey: String, fileURL: URL) {
+        guard self.ownerKey == ownerKey, localFile(for: episodeId) == fileURL else { return }
+        setLoudness(lufs, for: episodeId)
     }
 
     // MARK: Settings
@@ -377,6 +510,7 @@ public final class DownloadManager {
     // MARK: Tasks
 
     private func start(_ episodeId: String, url: URL, allowsMobile: Bool, oneOff: Bool, auto: Bool) {
+        guard hasActiveOwner else { return }
         if let task = tasks.removeValue(forKey: episodeId) {
             cancelled.insert(task.taskIdentifier)
             task.cancel()
@@ -406,6 +540,7 @@ public final class DownloadManager {
     /// Fills free slots from the queued downloads: manual taps first, then Up Next order, then
     /// oldest request. Each gets whatever mobile data the policy allows when it starts.
     private func startQueued() {
+        guard hasActiveOwner else { return }
         var free = slotLimit - activeCount
         guard free > 0 else { return }
         let waiting = records.values.filter { $0.state == .queued }.sorted { a, b in
@@ -423,7 +558,7 @@ public final class DownloadManager {
 
     /// Creates and starts the task, from resume data when there is some.
     private func launch(_ episodeId: String, allowsMobile: Bool, useResumeData: Bool) {
-        guard var record = records[episodeId], let url = URL(string: record.remoteURL) else { return }
+        guard hasActiveOwner, var record = records[episodeId], let url = URL(string: record.remoteURL) else { return }
         let task: URLSessionDownloadTask
         if useResumeData, Self.canResume(taskAllowsMobile: record.taskAllowsMobile, allowsMobile: allowsMobile),
            let data = try? Data(contentsOf: resumeURL(episodeId)) {
@@ -438,12 +573,20 @@ public final class DownloadManager {
             progressById[episodeId]?.update(written: 0, expected: record.bytesExpected)
         }
         try? FileManager.default.removeItem(at: resumeURL(episodeId))
-        task.taskDescription = episodeId
+        let transferId = UUID().uuidString
+        task.taskDescription = DownloadTaskIdentity(episodeId: episodeId, transferId: transferId, ownerKey: ownerKey).description
+        record.transferId = transferId
         tasks[episodeId] = task
+        delegate.register(task.taskIdentifier)
         record.state = .downloading
         records[episodeId] = record
-        saveRecords()
-        task.resume()
+        if !saveRecords(starting: task) {
+            task.cancel()
+            tasks[episodeId] = nil
+            records[episodeId]?.state = .failed
+            records[episodeId]?.transferId = nil
+            records[episodeId]?.error = "Couldn't save the download."
+        }
     }
 
     /// A resumed request keeps the original's `allowsExpensiveNetworkAccess`, which can't be changed.
@@ -457,26 +600,38 @@ public final class DownloadManager {
 
     /// Re-attaches tasks the system kept running while the app was gone, and restarts any it lost.
     private func reattach() {
-        session.getAllTasks { [weak self] all in
-            let found = all.compactMap { task -> (String, URLSessionDownloadTask)? in
-                guard let id = task.taskDescription, let download = task as? URLSessionDownloadTask else { return nil }
-                return (id, download)
+        let gen = cleanupGeneration
+        enumerateTasks { [weak self] all in
+            let pairs = all.compactMap { task -> (DownloadTaskIdentity, UncheckedTask)? in
+                guard let identity = DownloadTaskIdentity(task.taskDescription), task is URLSessionDownloadTask else {
+                    // A task from an older app has no persisted authorization. Restart its record.
+                    task.cancel()
+                    return nil
+                }
+                return (identity, UncheckedTask(task: task))
             }
-            let pairs = found.map { ($0.0, UncheckedTask(task: $0.1)) }
             Task { @MainActor in
                 guard let self else { return }
-                for (id, boxed) in pairs {
-                    if self.records[id]?.state == .downloading {
-                        self.tasks[id] = boxed.task
-                    } else if self.loadDegraded, self.records[id] == nil, let url = boxed.task.originalRequest?.url {
-                        // Maybe a record this build couldn't read: take it on rather than cancel it.
-                        self.records[id] = DownloadRecord(
-                            episodeId: id, remoteURL: url.absoluteString, state: .downloading,
-                            taskAllowsMobile: boxed.task.originalRequest?.allowsExpensiveNetworkAccess ?? false,
-                            oneOffMobile: false, isAuto: true, requestedAt: self.now())
-                        self.unreadableRecords[id] = nil
-                        self.tasks[id] = boxed.task
-                        self.saveRecords()
+                guard self.cleanupGeneration == gen, self.hasActiveOwner else {
+                    let active = self.hasActiveOwner
+                    for (identity, task) in pairs {
+                        let belongsToOwner = identity.ownerKey == self.ownerKey
+                        let outdated = self.records[identity.episodeId]?.transferId != identity.transferId
+                        if active ? (!belongsToOwner || outdated) : belongsToOwner { task.task.cancel() }
+                    }
+                    return
+                }
+                for (identity, boxed) in pairs {
+                    let id = identity.episodeId
+                    if let request = boxed.task.originalRequest, let url = request.url {
+                        self.adoptUnknownTransfer(identity, remoteURL: url.absoluteString, allowsMobile: request.allowsExpensiveNetworkAccess)
+                    }
+                    // Whatever state it's in: one that ended while the app was gone is still listed,
+                    // and its file (or how far it got) arrives just after this.
+                    if let download = boxed.task as? URLSessionDownloadTask, identity.ownerKey == self.ownerKey,
+                       self.records[id]?.state == .downloading, self.records[id]?.transferId == identity.transferId {
+                        self.tasks[id] = download
+                        self.delegate.register(boxed.task.taskIdentifier)
                     } else {
                         // Deliberate, so its cancellation isn't taken as a failure of the record.
                         self.cancelled.insert(boxed.task.taskIdentifier)
@@ -492,6 +647,11 @@ public final class DownloadManager {
         }
     }
 
+    private func enumerateTasks(_ completion: @escaping @Sendable ([URLSessionTask]) -> Void) {
+        if let taskEnumerator { taskEnumerator(completion) }
+        else { session.getAllTasks(completionHandler: completion) }
+    }
+
     private func networkChanged(_ path: NetworkPath) {
         guard path != network else { return }
         network = path
@@ -501,6 +661,7 @@ public final class DownloadManager {
     /// Applies the mobile-data rules to every unfinished download, then fills free slots. Queued
     /// ones get the rules when they start.
     public func reconcile() {
+        guard hasActiveOwner else { return }
         let p = policy
         for (id, r) in records where r.state == .downloading || r.state == .pausedForWifi {
             switch p.adjustment(taskAllowsMobile: r.taskAllowsMobile, oneOff: r.oneOffMobile,
@@ -537,8 +698,11 @@ public final class DownloadManager {
         guard let task = tasks.removeValue(forKey: episodeId) else { return }
         cancelled.insert(task.taskIdentifier)
         let resume = resumeURL(episodeId)
+        let delegate = delegate
+        let transferId = records[episodeId]?.transferId
+        let ownerKey = ownerKey
         task.cancel(byProducingResumeData: { data in
-            if let data { try? data.write(to: resume, options: .atomic) }
+            if let data, let transferId { delegate.saveResume(data, at: resume, episodeId: episodeId, transferId: transferId, ownerKey: ownerKey) }
         })
     }
 
@@ -546,8 +710,10 @@ public final class DownloadManager {
 
     func handle(_ event: SessionDelegate.Event) {
         switch event {
-        case let .progress(id, taskId, written, expected):
-            guard tasks[id]?.taskIdentifier == taskId, let r = records[id] else { return }
+        case let .progress(id, _, written, expected, transferId, ownerKey):
+            // Checked against the records in memory: it comes many times a second, and nothing's saved.
+            guard hasActiveOwner, ownerKey == self.ownerKey, let r = records[id],
+                  r.state == .downloading, r.transferId == transferId else { return }
             // Only the first bytes (queued -> downloading) and a new size change what rows show.
             if (r.bytesWritten == 0 && written > 0) || (expected > 0 && expected != r.bytesExpected) {
                 records[id]?.bytesWritten = written
@@ -559,21 +725,18 @@ public final class DownloadManager {
             lastProgressUpdate[id] = t
             progress(for: id)?.update(written: written, expected: expected)
 
-        case let .finished(id, taskId, fileName, bytes):
+        case let .finished(id, taskId, fileName, bytes, transferId, ownerKey, remoteURL):
+            guard ownerKey == self.ownerKey else { return }
+            let transfer = DownloadTaskIdentity(episodeId: id, transferId: transferId, ownerKey: ownerKey)
+            if cancelled.remove(taskId) == nil { adoptUnknownTransfer(transfer, remoteURL: "", allowsMobile: false) }
+            // Each transfer has a separate filename, so removing one cannot erase its replacement.
+            guard acceptsEvent(id, transferId: transferId, ownerKey: ownerKey) || takeBack(transfer, remoteURL: remoteURL) else {
+                delegate.removeUnownedFile(fileName, episodeId: id, in: directory)
+                return
+            }
             if tasks[id]?.taskIdentifier == taskId { tasks[id] = nil }
             guard var r = records[id] else {
-                if loadDegraded, cancelled.remove(taskId) == nil {
-                    // Maybe a record this build couldn't read: keep the file it finished with.
-                    records[id] = DownloadRecord(
-                        episodeId: id, remoteURL: "", state: .done, bytesWritten: bytes, bytesExpected: bytes, fileName: fileName,
-                        taskAllowsMobile: false, oneOffMobile: false, isAuto: true, completedAt: now())
-                    unreadableRecords[id] = nil
-                    saveRecords()
-                    startQueued()
-                    onFileReady?(id, directory.appending(path: fileName))
-                } else {
-                    try? FileManager.default.removeItem(at: directory.appending(path: fileName))
-                }
+                delegate.removeUnownedFile(fileName, episodeId: id, in: directory)
                 return
             }
             r.state = .done
@@ -584,22 +747,26 @@ public final class DownloadManager {
             records[id] = r
             progressById[id]?.update(written: bytes, expected: bytes)
             lastProgressUpdate[id] = nil
-            saveRecords()
+            guard commit(transfer) else {
+                delegate.removeUnownedFile(fileName, episodeId: id, in: directory)
+                records[id] = nil
+                return
+            }
             startQueued()
             onFileReady?(id, directory.appending(path: fileName))
 
-        case let .failed(id, taskId, message, resumeData):
+        case let .failed(id, taskId, message, resumeData, transferId, ownerKey):
+            guard ownerKey == self.ownerKey else { return }
             if cancelled.remove(taskId) != nil { return }
-            guard let id, let record = records[id] else { return }
+            guard let id, acceptsEvent(id, transferId: transferId, ownerKey: ownerKey) else { return }
             if tasks[id]?.taskIdentifier == taskId { tasks[id] = nil }
-            // A second task for a download that has already finished (a relaunch race) failing or
-            // being cancelled mustn't hide the file it finished with.
-            if record.state == .done { return }
+            let transfer = DownloadTaskIdentity(episodeId: id, transferId: transferId, ownerKey: ownerKey)
             if let resumeData {
-                try? resumeData.write(to: resumeURL(id), options: .atomic)
+                // Unsaved, on a full disk say, it starts again from nothing.
+                delegate.saveResume(resumeData, at: resumeURL(id), episodeId: id, transferId: transferId, ownerKey: ownerKey)
                 // Dropped connection: carry on from where it got to in a moment, once the network allows.
                 records[id]?.state = .pausedForWifi
-                saveRecords()
+                guard commit(transfer) else { return }
                 startQueued()
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(5))
@@ -609,7 +776,7 @@ public final class DownloadManager {
             }
             records[id]?.state = .failed
             records[id]?.error = message
-            saveRecords()
+            guard commit(transfer) else { return }
             startQueued()
 
         case .backgroundEventsFinished:
@@ -618,13 +785,64 @@ public final class DownloadManager {
         }
     }
 
+    /// Saves how a transfer ended. If the disk is full the record stays right in memory, for the next
+    /// save to write. False only when the transfer isn't this owner's any more.
+    private func commit(_ transfer: DownloadTaskIdentity) -> Bool {
+        saveRecords(requiring: transfer) || (hasActiveOwner && delegate.authorizes(transfer))
+    }
+
+    /// Only the transfer its record names, while it's still downloading. So a second task for a
+    /// download that has already finished (a relaunch race) can't hide the file it finished with.
+    private func acceptsEvent(_ id: String, transferId: String, ownerKey: String) -> Bool {
+        guard hasActiveOwner, ownerKey == self.ownerKey, let record = records[id], record.state == .downloading else { return false }
+        return record.transferId == transferId && delegate.authorizes(DownloadTaskIdentity(episodeId: id, transferId: transferId, ownerKey: ownerKey))
+    }
+
+    /// It finished just as the rules on mobile data paused it or started it over (the allowance ran
+    /// out while the app was away, say). Its file is as good as the one that would replace it, so
+    /// the record goes back to this transfer.
+    private func takeBack(_ transfer: DownloadTaskIdentity, remoteURL: String?) -> Bool {
+        let id = transfer.episodeId
+        guard hasActiveOwner, let wanted = records[id], wanted.state != .done, wanted.remoteURL == remoteURL else { return false }
+        records[id]?.state = .downloading
+        records[id]?.transferId = transfer.transferId
+        // On a full disk, what's saved may still be from before it was stopped.
+        guard saveRecords() || delegate.authorizes(transfer) else {
+            records[id] = wanted
+            return false
+        }
+        if let replacement = tasks.removeValue(forKey: id) {
+            cancelled.insert(replacement.taskIdentifier)
+            replacement.cancel()
+        }
+        try? FileManager.default.removeItem(at: resumeURL(id))
+        return true
+    }
+
+    /// This owner's transfer with no record, while the index is degraded: it may be one this build
+    /// couldn't read, so it's taken on rather than cancelled, or its finished file deleted.
+    private func adoptUnknownTransfer(_ identity: DownloadTaskIdentity, remoteURL: String, allowsMobile: Bool) {
+        let id = identity.episodeId
+        guard loadDegraded, hasActiveOwner, identity.ownerKey == ownerKey, records[id] == nil else { return }
+        // An unreadable record that names another transfer has replaced this one.
+        if let current = unreadableRecords[id]?["transferId"]?.string, current != identity.transferId { return }
+        records[id] = DownloadRecord(
+            episodeId: id, remoteURL: remoteURL, transferId: identity.transferId, state: .downloading,
+            taskAllowsMobile: allowsMobile, oneOffMobile: false, isAuto: true, requestedAt: now())
+        unreadableRecords[id] = nil
+        saveRecords()
+    }
+
     // MARK: Persistence
 
     private var recordsURL: URL { directory.appending(path: "downloads.json") }
     func resumeURL(_ id: String) -> URL { directory.appending(path: ".resume/\(SessionDelegate.safeName(id)).resume") }
 
     private func loadRecords() {
-        guard let data = try? Data(contentsOf: recordsURL) else { return }
+        unreadableRecords = [:]
+        loadDegraded = false
+        defer { delegate.setIndexDegraded(loadDegraded) }
+        guard delegate.permitsFiles(in: directory), let data = try? Data(contentsOf: recordsURL) else { return }
         // One record at a time, so one this build can't read doesn't forget every download. A file
         // that isn't JSON at all is moved aside rather than saved over.
         guard let raw = try? JSONDecoder().decode([String: JSONValue].self, from: data) else {
@@ -652,7 +870,9 @@ public final class DownloadManager {
     }
 
     /// Writes on state changes only, with the latest byte counts (progress ticks don't save).
-    private func saveRecords() {
+    @discardableResult
+    private func saveRecords(requiring transfer: DownloadTaskIdentity? = nil, starting task: URLSessionTask? = nil,
+                             retiring: Bool = false) -> Bool {
         var latest = records
         for (id, p) in progressById where latest[id]?.state != .done {
             latest[id]?.bytesWritten = p.bytesWritten
@@ -660,29 +880,201 @@ public final class DownloadManager {
         }
         var all = unreadableRecords
         for (id, r) in latest { if let value = try? JSONValue.decode(JSONEncoder().encode(r)) { all[id] = value } }
-        guard let data = try? JSONEncoder().encode(all) else { return }
-        try? data.write(to: recordsURL, options: .atomic)
+        guard let data = try? JSONEncoder().encode(all) else { return false }
+        return delegate.saveRecords(data, in: directory, requiring: transfer, starting: task, retiring: retiring)
     }
 }
 
-private struct UncheckedTask: @unchecked Sendable { let task: URLSessionDownloadTask }
+private struct UncheckedTask: @unchecked Sendable { let task: URLSessionTask }
+
+/// Opaque task ownership survives daemon delivery and process launches. An episode id alone
+/// cannot authorize a callback: a later account may download the same shared episode.
+struct DownloadTaskIdentity: Codable, Sendable {
+    let episodeId: String
+    let transferId: String
+    let ownerKey: String
+
+    init(episodeId: String, transferId: String, ownerKey: String) {
+        self.episodeId = episodeId; self.transferId = transferId; self.ownerKey = ownerKey
+    }
+    init?(_ description: String?) {
+        guard let data = description?.data(using: .utf8),
+              let value = try? JSONDecoder().decode(Self.self, from: data),
+              !value.episodeId.isEmpty, !value.transferId.isEmpty, !value.ownerKey.isEmpty else { return nil }
+        self = value
+    }
+    var description: String { (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "" }
+}
 
 /// `URLSession`'s delegate. Runs on the session's queue; moves finished files synchronously
 /// (the temporary file is gone once the callback returns) and forwards everything else.
-final class SessionDelegate: NSObject, URLSessionDownloadDelegate, Sendable {
+final class SessionDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     enum Event: Sendable {
-        case progress(String, taskId: Int, written: Int64, expected: Int64)
-        case finished(String, taskId: Int, fileName: String, bytes: Int64)
-        case failed(String?, taskId: Int, message: String, resumeData: Data?)
+        case progress(String, taskId: Int, written: Int64, expected: Int64, transferId: String, ownerKey: String)
+        case finished(String, taskId: Int, fileName: String, bytes: Int64, transferId: String, ownerKey: String, remoteURL: String? = nil)
+        case failed(String?, taskId: Int, message: String, resumeData: Data?, transferId: String, ownerKey: String)
         case backgroundEventsFinished
     }
 
     let directory: URL
-    let send: @Sendable (Event) -> Void
+    private struct OwnerBinding {
+        let key: String
+        let directory: URL
+        let isCurrent: @Sendable () -> Bool
+        let retirementURL: URL?
+    }
+    private var owner: OwnerBinding
+    var send: @Sendable (Event) -> Void = { _ in }
+    // Old and newly constructed delegates can briefly coexist in one process. Serialize their
+    // durable authorization check, file move, record writes and wipe against each other.
+    private static let filesLock = NSLock()
+    private var filesLock: NSLock { Self.filesLock }
+    private var retired = Set<Int>()
+    /// `downloads.json` has records this build can't read, or was moved aside (`setIndexDegraded`).
+    private var indexIsDegraded = false
+    /// In a retired account's folder, refusing late writes for good.
+    static let deletedMarker = ".account-deleted"
+    private let moveFile: @Sendable (URL, URL) throws -> Void
+    private let writeMarker: @Sendable (URL) throws -> Void
 
-    init(directory: URL, send: @escaping @Sendable (Event) -> Void) {
+    init(directory: URL, ownerKey: String? = nil, ownerIsCurrent: @escaping @Sendable () -> Bool = { true }, retirementURL: URL? = nil,
+         moveFile: @escaping @Sendable (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) },
+         writeMarker: @escaping @Sendable (URL) throws -> Void = { try Data().write(to: $0, options: .atomic) }) {
         self.directory = directory
-        self.send = send
+        owner = OwnerBinding(key: ownerKey ?? directory.standardizedFileURL.path(), directory: directory,
+                             isCurrent: ownerIsCurrent, retirementURL: retirementURL)
+        self.moveFile = moveFile
+        self.writeMarker = writeMarker
+    }
+
+    func bindOwner(directory: URL, ownerKey: String, ownerIsCurrent: @escaping @Sendable () -> Bool, retirementURL: URL? = nil) {
+        filesLock.withLock { owner = OwnerBinding(key: ownerKey, directory: directory, isCurrent: ownerIsCurrent, retirementURL: retirementURL) }
+    }
+
+    func retire(_ ids: [Int]) { filesLock.withLock { retired.formUnion(ids) } }
+    func register(_ id: Int) { filesLock.withLock { _ = retired.remove(id) } }
+    /// While it is, this owner's transfer with no readable record may be one of those, so its
+    /// file is kept for the manager to decide (`adoptUnknownTransfer`).
+    func setIndexDegraded(_ degraded: Bool) { filesLock.withLock { indexIsDegraded = degraded } }
+    func permitsFiles(in directory: URL) -> Bool {
+        filesLock.withLock { owner.directory == directory && !directoryIsRetired(directory) }
+    }
+
+    @discardableResult
+    func saveRecords(_ data: Data, in directory: URL, requiring transfer: DownloadTaskIdentity? = nil,
+                     starting task: URLSessionTask? = nil, retiring: Bool = false) -> Bool {
+        filesLock.withLock {
+            guard owner.directory == directory, !directoryIsRetired(directory), retiring || owner.isCurrent() else { return false }
+            if let transfer, !authorizesLocked(transfer) { return false }
+            do { try data.write(to: directory.appending(path: "downloads.json"), options: .atomic) }
+            catch { return false }
+            // A separate instance cannot retire this directory between authorization and launch.
+            task?.resume()
+            return true
+        }
+    }
+
+    private func directoryIsRetired(_ directory: URL) -> Bool {
+        FileManager.default.fileExists(atPath: directory.appending(path: Self.deletedMarker).path(percentEncoded: false)) ||
+            (owner.directory == directory && owner.retirementURL.map { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) } == true)
+    }
+
+    func authorizes(_ identity: DownloadTaskIdentity, taskId: Int? = nil) -> Bool {
+        filesLock.withLock { authorizesLocked(identity, taskId: taskId) }
+    }
+
+    /// Like `authorizes`, without reading the index: the manager checks the transfer itself, and
+    /// decoding every record for each callback of each download would be a lot of work for a number.
+    private func permitsProgress(_ identity: DownloadTaskIdentity, taskId: Int) -> Bool {
+        filesLock.withLock {
+            owner.key == identity.ownerKey && !retired.contains(taskId) && owner.isCurrent() && !directoryIsRetired(owner.directory)
+        }
+    }
+
+    private func authorizesLocked(_ identity: DownloadTaskIdentity, taskId: Int? = nil) -> Bool {
+        guard owner.isCurrent(), !directoryIsRetired(owner.directory), owner.key == identity.ownerKey,
+              taskId.map({ !retired.contains($0) }) != false else { return false }
+        guard let record = record(identity.episodeId, in: owner.directory) else { return indexIsDegraded }
+        return record.state == .downloading && record.transferId == identity.transferId
+    }
+
+    /// Also a transfer that was paused or started over as it finished, if this owner still wants that
+    /// address: the manager decides (`takeBack`), but the file has to be moved now or it's gone.
+    private func keepsFileLocked(_ identity: DownloadTaskIdentity, taskId: Int, from url: String?) -> Bool {
+        if authorizesLocked(identity, taskId: taskId) { return true }
+        guard owner.isCurrent(), !directoryIsRetired(owner.directory), owner.key == identity.ownerKey, !retired.contains(taskId),
+              let record = record(identity.episodeId, in: owner.directory) else { return false }
+        return record.state != .done && record.remoteURL == url
+    }
+
+    private func record(_ id: String, in directory: URL) -> DownloadRecord? {
+        guard let data = try? Data(contentsOf: directory.appending(path: "downloads.json")),
+              let records = try? JSONDecoder().decode([String: LenientRecord].self, from: data) else { return nil }
+        return records[id]?.record
+    }
+
+    /// One record at a time, so one this build can't read doesn't refuse every other download.
+    private struct LenientRecord: Decodable {
+        var record: DownloadRecord?
+        init(from decoder: any Decoder) throws { record = try? DownloadRecord(from: decoder) }
+    }
+
+    func removeUnownedFile(_ fileName: String, episodeId: String, in directory: URL) {
+        filesLock.withLock {
+            guard owner.directory == directory else { return }
+            // Another manager may have committed the same completion before this event arrived.
+            if !directoryIsRetired(directory), let current = record(episodeId, in: directory),
+               current.state == .done, current.fileName == fileName { return }
+            try? FileManager.default.removeItem(at: directory.appending(path: fileName))
+        }
+    }
+
+    @discardableResult
+    func saveResume(_ data: Data, at url: URL, episodeId: String, transferId: String, ownerKey: String) -> Bool {
+        filesLock.withLock {
+            guard owner.isCurrent(), !directoryIsRetired(owner.directory), owner.key == ownerKey,
+                  let record = record(episodeId, in: owner.directory), record.transferId == transferId,
+                  record.state == .downloading || record.state == .pausedForWifi || record.state == .queued else { return false }
+            do { try data.write(to: url, options: .atomic); return true }
+            catch { return false }
+        }
+    }
+
+    /// This fence remains even while payloads are removed. The external marker, when supplied,
+    /// survives the later erase of the entire account directory too.
+    private func retireDirectoryLocked(_ directory: URL, retirementURL: URL?) throws {
+        let external = retirementURL ?? (owner.directory == directory ? owner.retirementURL : nil)
+        if let external, !FileManager.default.fileExists(atPath: external.path(percentEncoded: false)) {
+            try FileManager.default.createDirectory(at: external.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try writeMarker(external)
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let marker = directory.appending(path: Self.deletedMarker)
+        if !FileManager.default.fileExists(atPath: marker.path(percentEncoded: false)) { try writeMarker(marker) }
+    }
+
+    func retireDirectory(in directory: URL, retirementURL: URL? = nil) throws {
+        try filesLock.withLock { try retireDirectoryLocked(directory, retirementURL: retirementURL) }
+    }
+
+    func eraseStoredFiles(in directory: URL? = nil, retirementURL: URL? = nil, otherFiles: [URL] = []) throws {
+        let directory = directory ?? self.directory
+        try filesLock.withLock {
+            do { try retireDirectoryLocked(directory, retirementURL: retirementURL) } catch {
+                // A full disk may have no room for the markers until the account's files are gone.
+                // Whatever's left, or comes back meanwhile, goes once they're written.
+                for folder in [directory] + otherFiles { try? removeFilesLocked(in: folder) }
+                try retireDirectoryLocked(directory, retirementURL: retirementURL)
+            }
+            try removeFilesLocked(in: directory)
+        }
+    }
+
+    private func removeFilesLocked(in directory: URL) throws {
+        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            where file.lastPathComponent != Self.deletedMarker {
+            try FileManager.default.removeItem(at: file)
+        }
     }
 
     static func safeName(_ id: String) -> String {
@@ -703,34 +1095,44 @@ final class SessionDelegate: NSObject, URLSessionDownloadDelegate, Sendable {
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        guard let id = downloadTask.taskDescription else { return }
-        send(.progress(id, taskId: downloadTask.taskIdentifier, written: totalBytesWritten, expected: max(0, totalBytesExpectedToWrite)))
+        guard let identity = DownloadTaskIdentity(downloadTask.taskDescription), permitsProgress(identity, taskId: downloadTask.taskIdentifier) else { return }
+        send(.progress(identity.episodeId, taskId: downloadTask.taskIdentifier, written: totalBytesWritten,
+                       expected: max(0, totalBytesExpectedToWrite), transferId: identity.transferId, ownerKey: identity.ownerKey))
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        guard let id = downloadTask.taskDescription else { return }
+        filesLock.lock()
+        defer { filesLock.unlock() }
+        let remoteURL = downloadTask.originalRequest?.url?.absoluteString
+        guard let identity = DownloadTaskIdentity(downloadTask.taskDescription),
+              keepsFileLocked(identity, taskId: downloadTask.taskIdentifier, from: remoteURL) else { return }
+        let id = identity.episodeId
+        let directory = owner.directory
         if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            send(.failed(id, taskId: downloadTask.taskIdentifier, message: "HTTP \(http.statusCode)", resumeData: nil))
+            send(.failed(id, taskId: downloadTask.taskIdentifier, message: "HTTP \(http.statusCode)", resumeData: nil, transferId: identity.transferId, ownerKey: identity.ownerKey))
             return
         }
         let ext = Self.fileExtension(url: downloadTask.response?.url ?? downloadTask.originalRequest?.url,
                                      mimeType: downloadTask.response?.mimeType)
-        let name = "\(Self.safeName(id)).\(ext)"
+        let name = "\(Self.safeName(id))-\(Self.safeName(identity.transferId)).\(ext)"
         let destination = directory.appending(path: name)
         do {
             try? FileManager.default.removeItem(at: destination)
-            try FileManager.default.moveItem(at: location, to: destination)
+            try moveFile(location, destination)
             let bytes = (try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
-            send(.finished(id, taskId: downloadTask.taskIdentifier, fileName: name, bytes: bytes))
+            send(.finished(id, taskId: downloadTask.taskIdentifier, fileName: name, bytes: bytes, transferId: identity.transferId,
+                           ownerKey: identity.ownerKey, remoteURL: remoteURL))
         } catch {
-            send(.failed(id, taskId: downloadTask.taskIdentifier, message: error.localizedDescription, resumeData: nil))
+            send(.failed(id, taskId: downloadTask.taskIdentifier, message: error.localizedDescription, resumeData: nil, transferId: identity.transferId, ownerKey: identity.ownerKey))
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         guard let error else { return }
         let resumeData = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
-        send(.failed(task.taskDescription, taskId: task.taskIdentifier, message: error.localizedDescription, resumeData: resumeData))
+        guard let identity = DownloadTaskIdentity(task.taskDescription), authorizes(identity, taskId: task.taskIdentifier) else { return }
+        send(.failed(identity.episodeId, taskId: task.taskIdentifier, message: error.localizedDescription,
+                     resumeData: resumeData, transferId: identity.transferId, ownerKey: identity.ownerKey))
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

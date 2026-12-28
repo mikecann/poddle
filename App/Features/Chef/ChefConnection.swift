@@ -9,16 +9,19 @@ import PoddleKit
 /// doesn't build for the Mac.
 nonisolated final class ChefConnection: ChefBackend {
     private let live: LiveStore
+    private let permit: LiveConnectionPermit
+    var userId: String? { permit.userId }
 
     /// How long a live query that dropped (offline, signed out, a new account) waits to ask again.
     static let retryAfter = Duration.seconds(4)
 
     init(live: LiveStore) {
         self.live = live
+        permit = live.captureConnectionPermit()
     }
 
     func chefMutation<T: Decodable & Sendable>(_ name: String, args: [String: ChefValue]) async throws -> T {
-        let data = try await live.rawMutation(name, args.mapValues(\.json))
+        let data = try await live.rawMutation(name, args.mapValues(\.json), permit: permit)
         return try JSONDecoder().decode(T.self, from: data)
     }
 
@@ -26,11 +29,12 @@ nonisolated final class ChefConnection: ChefBackend {
         -> AnyPublisher<T, Error> {
         let subject = Box(PassthroughSubject<T, Error>())
         let live = live
+        let permit = permit
         let args = args.mapValues(\.json)
         let task = Task {
             while !Task.isCancelled {
                 do {
-                    for try await data in await live.rawSubscribe(name, args) {
+                    for try await data in await live.rawSubscribe(name, args, permit: permit) {
                         // A result Chef can't read is skipped, like a miss.
                         if let value = try? JSONDecoder().decode(T.self, from: data) { subject.value.send(value) }
                     }

@@ -26,4 +26,58 @@ import Testing
         #expect(error == .unauthorized("Sign in first"))
         #expect(error.isRetryable)
     }
+
+    @Test func accountDeletionIsTerminalEvenThoughOrdinaryAuthFailuresCanRecover() {
+        let error = ConvexMobileTransport.map(ClientError.ConvexError(data: #"{"code":"accountDeleted","message":"Account deleted"}"#))
+        #expect(error == .refused(code: "accountDeleted", message: "Account deleted"))
+        #expect(!error.isRetryable)
+    }
+}
+
+private final class OversizedUploadProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let status = Int(request.url!.lastPathComponent) ?? 413
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("Private upstream diagnostic must not appear in the UI".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@Suite struct UploadErrorTests {
+    @Test func expiredUploadTicketsAskForTheFileAgainWithoutEndingTheSession() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OversizedUploadProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let transport = ConvexMobileTransport(deploymentURL: URL(string: "http://127.0.0.1:3450")!, uploadSession: session)
+        await #expect(throws: TransportError.refused(code: "uploadExpired", message: "Upload expired. Please choose the file again.")) {
+            _ = try await transport.upload(to: URL(string: "https://uploads.poddle.invalid/403")!, data: Data(), contentType: "text/xml")
+        }
+    }
+
+    @Test(arguments: [401]) func rejectedUploadsReconcileAuthenticationWithoutExposingTheResponseBody(status: Int) async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OversizedUploadProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let transport = ConvexMobileTransport(deploymentURL: URL(string: "http://127.0.0.1:3450")!, uploadSession: session)
+        await #expect(throws: TransportError.unauthorized("The upload is no longer authorised.")) {
+            _ = try await transport.upload(to: URL(string: "https://uploads.poddle.invalid/\(status)")!, data: Data(), contentType: "text/xml")
+        }
+    }
+
+    @Test func oversizedUploadsShowTheLimitWithoutExposingTheResponseBody() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OversizedUploadProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let transport = ConvexMobileTransport(deploymentURL: URL(string: "http://127.0.0.1:3450")!, uploadSession: session)
+        await #expect(throws: TransportError.refused(code: "uploadTooLarge", message: "Files must be 16 MB or smaller. Please choose a smaller file.")) {
+            _ = try await transport.upload(to: URL(string: "https://uploads.poddle.invalid/example")!, data: Data(), contentType: "audio/m4a")
+        }
+    }
 }

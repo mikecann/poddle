@@ -22,6 +22,7 @@ public final class PoddleStore {
     /// Downloads the user removed while the Undo toast is up. They look gone, but the file is only
     /// deleted once the toast expires (`commitDownloadRemoval`).
     public internal(set) var pendingDownloadRemovals: Set<String> = []
+    @ObservationIgnored var deferredDownloadRemovals: [String: DeferredDownloadRemoval] = [:]
     /// Live progress for fake downloads, like `DownloadManager.progress(for:)`.
     @ObservationIgnored private var fakeProgress: [String: DownloadProgress] = [:]
     public private(set) var chapterCache: [String: [Chapter]] = [:]
@@ -49,8 +50,17 @@ public final class PoddleStore {
     /// The player's own position for the episode it has loaded (nil for any other), set by the
     /// player. Undo's restore points read it, since the store's copy is only as new as the last save.
     @ObservationIgnored public var livePosition: (@MainActor (String) -> Double?)?
-    @ObservationIgnored private var outbox: AsyncStream<Mutation>.Continuation?
+    private struct PendingMutation: Sendable {
+        let mutation: Mutation; let generation: Int; let permit: LiveConnectionPermit?
+        /// Signing out stops the player, which saves where it got to: still theirs once they've gone.
+        var outlivesSignOut: Bool { if case .savePosition = mutation { permit?.userId != nil } else { false } }
+    }
+    /// The sign-in the snapshot belongs to. Nil for the mock.
+    @ObservationIgnored private var permit: LiveConnectionPermit?
+    @ObservationIgnored private var outbox: AsyncStream<PendingMutation>.Continuation?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var importTask: Task<Void, Never>?
+    @ObservationIgnored private var snapshotTask: Task<Void, Never>?
     @ObservationIgnored private var derived = Derived()
 
     /// Answers worked out from the snapshot, kept until it changes. Every tab stays alive, so each
@@ -66,39 +76,54 @@ public final class PoddleStore {
 
     public init(
         dataSource: any PoddleDataSource, seed: LibrarySnapshot = .init(), downloads: [String: Download] = [:],
-        deviceId: String = "this-device", sync: Bool = true
+        deviceId: String = "this-device", sync: Bool = true, initialError: String? = nil
     ) {
         self.dataSource = dataSource
         self.snapshot = seed
         self.fakeDownloads = downloads
         self.deviceId = deviceId
+        self.lastError = initialError
         if sync { startSync() }
     }
 
     private func startSync() {
-        let (stream, continuation) = AsyncStream.makeStream(of: Mutation.self)
+        let (stream, continuation) = AsyncStream.makeStream(of: PendingMutation.self)
         outbox = continuation
         let source = dataSource
         tasks.append(Task { [weak self] in
-            for await m in stream {
-                do { try await source.send(m) } catch { self?.lastError = error.localizedDescription }
-                if let self, !self.pending.isEmpty { self.pending.removeFirst() }
+            for await entry in stream {
+                guard let self, self.accountGeneration == entry.generation || entry.outlivesSignOut else { continue }
+                do {
+                    if let live = source as? LiveStore, let permit = entry.permit { try await live.send(entry.mutation, permit: permit) }
+                    else { try await source.send(entry.mutation) }
+                } catch { if self.accountGeneration == entry.generation { self.lastError = error.localizedDescription } }
+                if self.accountGeneration == entry.generation, !self.pending.isEmpty { self.pending.removeFirst() }
             }
         })
-        tasks.append(Task { [weak self] in
-            for await remote in await source.snapshots() {
-                guard let self else { return }
-                var next = remote
-                for m in self.pending { next.apply(m, now: self.nowMillis) }
-                if next != self.snapshot { self.snapshot = next }
-            }
-        })
+        startSnapshots()
         tasks.append(Task { [weak self] in
             for await status in await source.connectionStatus() {
                 guard let self else { return }
                 if self.connection != status { self.connection = status }
             }
         })
+    }
+
+    private func startSnapshots() {
+        snapshotTask?.cancel()
+        let gen = accountGeneration
+        let source = dataSource
+        let permit = (source as? LiveStore)?.captureConnectionPermit()
+        self.permit = permit
+        snapshotTask = Task { [weak self] in
+            for await remote in await source.snapshots() {
+                guard !Task.isCancelled, let self, self.accountGeneration == gen else { return }
+                if let live = source as? LiveStore, let permit, !live.connectionIsCurrent(permit) { continue }
+                var next = remote
+                for mutation in self.pending { next.apply(mutation, now: self.nowMillis) }
+                if next != self.snapshot { self.snapshot = next }
+            }
+        }
     }
 
     /// Episodes grouped by show, rebuilt only when the snapshot changes (the live library has
@@ -123,7 +148,7 @@ public final class PoddleStore {
         snapshot.apply(m, now: nowMillis)
         guard let outbox else { return }
         pending.append(m)
-        outbox.yield(m)
+        outbox.yield(PendingMutation(mutation: m, generation: accountGeneration, permit: permit))
     }
 
     // MARK: - Lookups
@@ -539,36 +564,64 @@ public final class PoddleStore {
     /// Keeps `stats` live for a year until the calling task (the Stats screen) is cancelled.
     public func loadStats(year: Int) async {
         let source = dataSource
+        let gen = accountGeneration
+        let permit = (source as? LiveStore)?.captureConnectionPermit()
+        guard acceptsStats(generation: gen, permit: permit) else { return }
+        if stats?.year != year { stats = nil }
         let yearsTask = Task { [weak self] in
-            guard let years = try? await source.availableYears(), let self else { return }
+            guard let years = try? await source.availableYears(), let self,
+                  self.acceptsStats(generation: gen, permit: permit) else { return }
             if self.years != years { self.years = years }
         }
         defer { yearsTask.cancel() }
-        if stats?.year != year { stats = nil }
-        do {
-            for try await s in await source.watchStats(year: year) {
-                if stats != s { stats = s }
+        await withTaskCancellationHandler {
+            do {
+                for try await s in await source.watchStats(year: year) {
+                    guard acceptsStats(generation: gen, permit: permit) else { return }
+                    if stats != s { stats = s }
+                }
+            } catch {
+                guard acceptsStats(generation: gen, permit: permit) else { return }
+                lastError = error.localizedDescription
             }
-        } catch { lastError = error.localizedDescription }
+        } onCancel: { yearsTask.cancel() }
     }
 
     public func loadYearInReview(year: Int) async {
+        let gen = accountGeneration
+        let permit = (dataSource as? LiveStore)?.captureConnectionPermit()
+        guard acceptsStats(generation: gen, permit: permit) else { return }
         do {
-            for try await r in await dataSource.watchYearInReview(year: year) where yearInReview != r { yearInReview = r }
-        } catch { lastError = error.localizedDescription }
+            for try await r in await dataSource.watchYearInReview(year: year) {
+                guard acceptsStats(generation: gen, permit: permit) else { return }
+                if yearInReview != r { yearInReview = r }
+            }
+        } catch {
+            guard acceptsStats(generation: gen, permit: permit) else { return }
+            lastError = error.localizedDescription
+        }
+    }
+
+    private func acceptsStats(generation: Int, permit: LiveConnectionPermit?) -> Bool {
+        guard !Task.isCancelled, generation == accountGeneration else { return false }
+        if let live = dataSource as? LiveStore, let permit { return live.connectionIsCurrent(permit) }
+        return true
     }
 
     /// Pull-to-refresh and app foreground: re-check feeds (one show or all) and catch up.
     public func refresh(podcastId: String? = nil) async {
-        do { try await dataSource.refresh(podcastId: podcastId) } catch { lastError = error.localizedDescription }
+        let gen = accountGeneration
+        do { try await dataSource.refresh(podcastId: podcastId) } catch { if gen == accountGeneration { lastError = error.localizedDescription } }
     }
 
     /// Keeps a podcast page live while it's on screen.
     public func observePodcast(_ podcastId: String) async { await dataSource.observePodcast(podcastId) }
 
     /// A shared link's episode or show, fetched if it isn't in the store yet (it may not be in the
-    /// library at all). False if it can't be found, e.g. a private feed's or a deleted one.
-    public func loadShared(_ target: ShareLinks.Target) async -> Bool {
+    /// library at all). False if it can't be found, e.g. a private feed's or a deleted one. Nil if
+    /// whoever opened it has signed out since: it isn't the next person's to see.
+    public func loadShared(_ target: ShareLinks.Target) async -> Bool? {
+        let opener = permit?.userId
         let loaded = {
             switch target {
             case let .episode(id, _): self.item(id) != nil
@@ -576,14 +629,17 @@ public final class PoddleStore {
             }
         }
         if loaded() { return true }
-        guard await dataSource.loadShared(target) else { return false }
+        let found = await dataSource.loadShared(target)
         // The snapshot arrives through the data source's stream a moment later.
-        for _ in 0..<30 where !loaded() { try? await Task.sleep(for: .milliseconds(100)) }
-        return loaded()
+        for _ in 0..<30 where found && !loaded() { try? await Task.sleep(for: .milliseconds(100)) }
+        guard opener == nil || opener == permit?.userId else { return nil }
+        return found && loaded()
     }
 
     public func loadShowNotes(_ episodeId: String) async {
+        let gen = accountGeneration
         guard showNotes[episodeId] == nil, let html = await dataSource.showNotes(episodeId: episodeId), !html.isEmpty else { return }
+        guard gen == accountGeneration else { return }
         showNotes[episodeId] = html
     }
 
@@ -602,8 +658,11 @@ public final class PoddleStore {
     public func open(_ target: DiscoverTarget) async -> OpenedFeed? {
         if case let .show(result) = target, let id = podcastId(feedURL: result.feedURL) { return OpenedFeed(podcastId: id) }
         guard let opened = try? await dataSource.open(target) else { return nil }
-        if let episodeId = opened.episodeId, await loadShared(.episode(id: episodeId, startAt: nil)) { return opened }
-        return await loadShared(.show(id: opened.podcastId)) ? OpenedFeed(podcastId: opened.podcastId) : nil
+        if let episodeId = opened.episodeId {
+            guard let found = await loadShared(.episode(id: episodeId, startAt: nil)) else { return nil }
+            if found { return opened }
+        }
+        return await loadShared(.show(id: opened.podcastId)) == true ? OpenedFeed(podcastId: opened.podcastId) : nil
     }
     public func resolve(url: String) async throws -> SearchResult? { try await dataSource.resolve(url: url) }
 
@@ -612,9 +671,11 @@ public final class PoddleStore {
     public func removeExaKey() async throws { try await dataSource.removeExaKey() }
 
     public func chapters(for episodeId: String) async -> [Chapter] {
+        let gen = accountGeneration
         if let cached = chapterCache[episodeId] { return cached }
         guard let ep = episode(episodeId) else { return [] }
         let chapters = await dataSource.chapters(for: ep)
+        guard gen == accountGeneration, !Task.isCancelled else { return [] }
         // Only a real list is kept. Empty can mean the fetch failed (offline) or was cut off by
         // Now Playing's 2 s wait, so it's asked for again next time rather than kept all session.
         if !chapters.isEmpty { chapterCache[episodeId] = chapters }
@@ -626,18 +687,27 @@ public final class PoddleStore {
     // MARK: - Overcast import
 
     public func startImport(fileName: String, data: Data, assumedSpeed: Double) {
+        importTask?.cancel()
+        let gen = accountGeneration
         importProgress = ImportProgress(phase: .reading, fileName: fileName, importedAt: nowMillis)
         let source = dataSource
-        tasks.append(Task { [weak self] in
+        let permit = (source as? LiveStore)?.captureConnectionPermit()
+        importTask = Task { [weak self] in
+            guard !Task.isCancelled, self?.accountGeneration == gen else { return }
             do {
-                for try await progress in await source.importOvercast(fileName: fileName, data: data, assumedSpeed: assumedSpeed) {
+                let stream: AsyncThrowingStream<ImportProgress, Error>
+                if let live = source as? LiveStore, let permit { stream = await live.importOvercast(fileName: fileName, data: data, assumedSpeed: assumedSpeed, permit: permit) }
+                else { stream = await source.importOvercast(fileName: fileName, data: data, assumedSpeed: assumedSpeed) }
+                for try await progress in stream {
+                    guard !Task.isCancelled, self?.accountGeneration == gen else { return }
                     self?.importProgress = progress
                 }
             } catch {
+                guard !Task.isCancelled, self?.accountGeneration == gen else { return }
                 self?.importProgress?.phase = .failed
                 self?.importProgress?.message = error.localizedDescription
             }
-        })
+        }
     }
 
     public func resetImport() { importProgress = nil }
@@ -646,8 +716,14 @@ public final class PoddleStore {
     /// source pushes the new person's snapshot straight after.
     public func resetForAccountChange(seed: LibrarySnapshot = .init()) {
         accountGeneration += 1
+        pendingDownloadRemovals = []
+        deferredDownloadRemovals = [:]
+        chapterCache = [:]
+        importTask?.cancel()
+        importTask = nil
         pending = []
         snapshot = seed
+        if outbox != nil { startSnapshots() }
         stats = nil
         years = []
         yearInReview = nil

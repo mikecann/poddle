@@ -16,8 +16,15 @@ struct PoddleApp: App {
     @State private var push: PushCoordinator
     /// Who's signed in. Nil on sample data, which needs nobody.
     @State private var account: Account?
+    @State private var services: AppServices
+    @State private var appliedAccountUserId: String?
+    @State private var changingAccount = false
+    @State private var accountChangeQueued = false
+    #if DEBUG
+    @State private var cleanupAttempt = 0
+    #endif
     @Environment(\.scenePhase) private var scenePhase
-    private let player: any PoddlePlayer
+    private var player: any PoddlePlayer { services.player }
 
     /// Launch arguments are documented in the README ("Launch arguments").
     init() {
@@ -53,14 +60,19 @@ struct PoddleApp: App {
             let live = Self.liveStore()
             store = live.store
             account = live.account
-            Self.installChef(store)
         }
         let app = AppModel()
         app.isMock = mock
         if let live = store.dataSource as? LiveStore { app.whatsNew.fetchChefShipped = Self.chefShipped(live) }
         // Sample data and screenshot runs never get the tour by itself; Settings can still play it.
         app.whatsNew.isAutomaticOff = mock || screen != nil
-        let services = AppServices(store: store, app: app, fakePlayback: fakePlayback)
+        let deploymentURL = account?.config.deploymentURL ?? URL(string: "https://unconfigured.convex.cloud")!
+        let ownerFiles = LocalAccountFiles(userId: account?.userId, deploymentURL: deploymentURL)
+        // A signed-out relaunch can still know which old owner requested a durable wipe.
+        if ownerFiles.userId == nil, let gone = account?.pendingCleanup.first(where: { $0.phase == .confirmed }) {
+            try? LocalAccountFiles(userId: gone.userId, deploymentURL: deploymentURL).adoptLegacyFiles()
+        }
+        let services = AppServices(store: store, app: app, fakePlayback: fakePlayback, ownerFiles: ownerFiles, account: account)
         let player = services.player
 
         if mock, let fake = player as? MockPlayer {
@@ -95,7 +107,8 @@ struct PoddleApp: App {
         _app = State(initialValue: app)
         _push = State(initialValue: services.push)
         _account = State(initialValue: account)
-        self.player = player
+        _services = State(initialValue: services)
+        _appliedAccountUserId = State(initialValue: account?.userId)
     }
 
     /// The Convex-backed store for whoever's signed in, seeded from their on-disk cache so the
@@ -113,14 +126,25 @@ struct PoddleApp: App {
         // `-PoddleResetState YES`: start as a fresh install on this backend (the e2e suite, before every scenario).
         if defaults.bool(forKey: "PoddleResetState") { resetForTests(config) }
         #endif
+        #if DEBUG
+        DeletionChecks.seedLocalFiles()
+        DeletionChecks.seedPendingOwner(config: config)
+        let http: any ConvexHTTPCalling = DeletionCheckHTTP(config: config)
+        let account = Account(config: config, http: http)
+        #else
         let account = Account(config: config)
+        #endif
         let disk = account.userId.map { LiveDisk.forUser($0, deployment: config.deploymentURL) }
-        if let disk { LiveDisk.adoptPreAccountFiles(deployment: config.deploymentURL, into: disk) }
+        var migrationError: String?
+        if let disk {
+            do { try LiveDisk.adoptPreAccountFiles(deployment: config.deploymentURL, into: disk) }
+            catch { migrationError = "Older library files are waiting for their original account." }
+        }
         let live = LiveStore(
             deploymentURL: config.deploymentURL, deviceId: LiveConfigStore.deviceId(),
             userId: account.userId, auth: account.isSignedIn ? account : nil
         )
-        let store = PoddleStore(dataSource: live, seed: LiveStore.cachedSnapshot(disk: disk), deviceId: live.deviceId)
+        let store = PoddleStore(dataSource: live, seed: LiveStore.cachedSnapshot(disk: disk), deviceId: live.deviceId, initialError: migrationError)
         return (store, account)
     }
 
@@ -129,6 +153,8 @@ struct PoddleApp: App {
     /// pending listening sessions, artwork thumbnails and saved preferences. Launch arguments stay.
     private static func resetForTests(_ config: LiveConfig) {
         KeychainSessionStore(deployment: config).delete()
+        try? KeychainAccountCleanupStore(deployment: config).save([])
+        KeychainLegacyOwnerStore().deleteForTesting()
         let files = FileManager.default
         for dir in [URL.applicationSupportDirectory, URL.cachesDirectory] {
             for item in (try? files.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] {
@@ -142,30 +168,113 @@ struct PoddleApp: App {
     /// Someone signed in or out (or their session ran out). The player lets go, sessions still
     /// waiting go into the previous person's outbox, then everything switches to the new person.
     private func accountChanged(to userId: String?) async {
-        guard let account, let live = store.dataSource as? LiveStore, await live.userId != userId else { return }
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "PoddleDelayAccountTeardown"), appliedAccountUserId != account?.userId {
+            try? await Task.sleep(for: .milliseconds(750))
+        }
+        #endif
+        guard let account, let live = store.dataSource as? LiveStore else { return }
+        if changingAccount {
+            accountChangeQueued = true
+            if appliedAccountUserId != account.userId { clearAccountPresentation() }
+            return
+        }
+        changingAccount = true
+        defer {
+            changingAccount = false
+            if accountChangeQueued {
+                accountChangeQueued = false
+                Task { await accountChanged(to: account.userId) }
+            }
+        }
+        // This owner belongs to app services, independently of an actor that may already have
+        // retired itself. Filesystem cleanup is a separate job and never gates a fresh sign-in.
+        while true {
+            let liveUserId = await live.userId
+            guard appliedAccountUserId != account.userId || liveUserId != account.userId || (account.userId != nil && !live.hasActiveConnection) else { break }
+            let previousId = services.ownerFiles.userId
+            clearAccountPresentation()
+            await live.stop()
+            try? await Task.sleep(for: .milliseconds(300))
+            let deletingPrevious = account.pendingCleanup.contains { $0.phase == .confirmed && $0.userId == previousId }
+            if !deletingPrevious, await live.userId == previousId { await services.sessions?.flush() }
+            await live.flush()
+            await live.switchAccount(userId: nil, auth: nil)
+            let target = account.userId
+            let files = LocalAccountFiles(userId: target, deploymentURL: account.config.deploymentURL)
+            #if DEBUG
+            if target != nil, UserDefaults.standard.bool(forKey: "PoddleSeedDeletionFiles") { LegacyFileOwnership.shared.noteOriginalOwner(files.ownerKey) }
+            #endif
+            await services.switchOwner(to: files)
+            guard account.userId == target else { continue }
+            await live.switchAccount(userId: target, auth: target == nil ? nil : account)
+            guard account.userId == target else { continue }
+            let disk = target.map { LiveDisk.forUser($0, deployment: account.config.deploymentURL) }
+            // services.switchOwner has adopted the same owner-bound cache/outbox before the
+            // new live connection was allowed to start; do not migrate into a running writer.
+            store.resetForAccountChange(seed: LiveStore.cachedSnapshot(disk: disk))
+            appliedAccountUserId = target
+            bindChef()
+            if target != nil {
+                push.registerAgain()
+                await services.sessions?.flush()
+                if let head = store.queue.first { player.load(head.id) }
+            }
+        }
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "PoddlePauseDeletionCleanup") { return }
+        #endif
+        // A late receipt for A erases only A. B's live connection, player, routes and media stay
+        // where they are even if one of A's files cannot yet be removed.
+        for gone in account.pendingCleanup where gone.phase == .confirmed {
+            let files = LocalAccountFiles(userId: gone.userId, deploymentURL: account.config.deploymentURL)
+            do {
+                #if DEBUG
+                if UserDefaults.standard.bool(forKey: "PoddleFailRetiredCleanup") { throw CocoaError(.fileWriteNoPermission) }
+                #endif
+                let downloads = services.downloads ?? DownloadManager(directory: services.ownerFiles.downloadsDirectory, ownerKey: services.ownerFiles.ownerKey)
+                try await downloads.eraseOwner(directory: files.downloadsDirectory, ownerKey: files.ownerKey, retirementURL: files.retirementURL,
+                                               otherFiles: [files.directory, files.artworkDirectory] + files.ownedLegacyFolders())
+                try account.finishCleanup(userId: gone.userId) {
+                    try services.sessions?.eraseOwnerSpool(at: files.sessionsURL)
+                    try ArtworkThumbnails.shared.eraseOwner(directory: files.artworkDirectory)
+                    // The account's own cache and outbox first: a legacy-file claim that can't be
+                    // resolved yet keeps cleanup pending, but never holds these back.
+                    try LiveDisk.forUser(gone.userId, deployment: account.config.deploymentURL).eraseForAccountDeletion()
+                    // Kept per device, so once someone else has signed in it's their listening too.
+                    if account.userId == nil { app.reviewPrompt.forgetListening() }
+                    try files.eraseLegacyFilesIfOwned()
+                    #if DEBUG
+                    UserDefaults.standard.set(gone.userId, forKey: "PoddleLastErasedUser")
+                    #endif
+                }
+            } catch {
+                #if DEBUG
+                UserDefaults.standard.set((error as NSError).code, forKey: "PoddleCleanupFailureCode")
+                #endif
+                // The journals keep this owner pending; another owner remains connected.
+            }
+            #if DEBUG
+            cleanupAttempt += 1
+            #endif
+        }
+    }
+
+    private func clearAccountPresentation() {
+        app.undo.discard()
+        #if canImport(ChefKit)
+        ChefKit.uninstall()
+        #endif
         player.unload()
-        // Let the closing listening segment reach the forwarder, then hand it to the old outbox.
-        try? await Task.sleep(for: .milliseconds(300))
-        await AppServices.current?.sessions?.flush()
-        await live.flush()
-        let disk = userId.map { LiveDisk.forUser($0, deployment: account.config.deploymentURL) }
-        if let disk { LiveDisk.adoptPreAccountFiles(deployment: account.config.deploymentURL, into: disk) }
-        await live.switchAccount(userId: userId, auth: userId == nil ? nil : account)
-        // They deleted their account: nothing of theirs stays on this device.
-        if let gone = app.wipeAfterSignOut {
-            app.wipeAfterSignOut = nil
-            LiveDisk.forUser(gone, deployment: account.config.deploymentURL).erase()
-            AppServices.current?.downloads?.removeAll()
-            ArtworkThumbnails.shared.removeAll()
-        }
-        store.resetForAccountChange(seed: LiveStore.cachedSnapshot(disk: disk))
-        app.paths = [:]
-        app.tab = .upNext
+        store.resetForAccountChange(seed: LibrarySnapshot())
+        app.whatsNew.noteAccountChange()
+        app.clearForAccountChange()
+    }
+
+    /// Bind the retained SwiftUI graph, after local ownership has been established.
+    private func bindChef() {
+        guard !app.isMock, AppServices.current === services else { return }
         Self.installChef(store)
-        if userId != nil {
-            push.registerAgain()
-            if let head = store.queue.first { player.load(head.id) }
-        }
     }
 
     /// What shipped on Chef since a time (ms), for the What's new tour: the first answer of
@@ -184,11 +293,13 @@ struct PoddleApp: App {
     private static func installChef(_ store: PoddleStore) {
         #if canImport(ChefKit)
         guard let live = store.dataSource as? LiveStore else { return }
+        let client = ChefConnection(live: live)
+        guard client.userId != nil else { return }
         ChefKit.isHidden = true
         // Poddle's own What's new tour shows what shipped on Chef, so there's one popup, not two.
         // Before `install`, which would otherwise check and pop its own sheet.
         ChefKit.showsWhatsNew = false
-        ChefKit.install(client: ChefConnection(live: live))
+        ChefKit.install(client: client)
         ChefKit.retryPending()
         #endif
     }
@@ -202,6 +313,15 @@ struct PoddleApp: App {
                     RootView()
                 }
             }
+                #if DEBUG
+                .overlay(alignment: .top) {
+                    if UserDefaults.standard.bool(forKey: "PoddleReleaseOldReceiptWhilePlaying"), let account {
+                        Text(DeletionChecks.scopeStatus(account: account, playing: player.isPlaying, episodeId: player.currentEpisodeId))
+                            .accessibilityIdentifier("account.ownerCleanup")
+                            .id(cleanupAttempt)
+                    }
+                }
+                #endif
                 .environment(store)
                 .environment(\.player, player)
                 .environment(app)
@@ -209,7 +329,15 @@ struct PoddleApp: App {
                 .environment(account)
                 .preferredColorScheme(Self.forcedScheme)
                 .tint(Palette.tomato)
+                .onChange(of: account?.sessionRevision) { _, _ in Task { await accountChanged(to: account?.userId) } }
                 .onChange(of: account?.userId) { _, userId in Task { await accountChanged(to: userId) } }
+                .onChange(of: account?.pendingCleanup) { _, _ in Task { await accountChanged(to: account?.userId) } }
+                .task {
+                    AppServices.current = services
+                    bindChef()
+                    await account?.reconcileDeletion()
+                    await accountChanged(to: account?.userId)
+                }
                 // Share links from the website (universal links) and its poddle:// "Open in Poddle" button.
                 .onOpenURL { url in
                     // Safari finishing a sign-in that iOS wouldn't open in the sheet.
@@ -224,6 +352,29 @@ struct PoddleApp: App {
                     Text("That episode or show isn't available. It may be from a private feed.")
                 }
                 #if DEBUG
+                .task {
+                    guard UserDefaults.standard.bool(forKey: "PoddleReleaseOldReceiptWhilePlaying"), let account else { return }
+                    while !player.isPlaying {
+                        guard !Task.isCancelled else { return }
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                    guard let episodeId = player.currentEpisodeId else { return }
+                    try? DeletionChecks.seedMedia(files: services.ownerFiles, episodeId: episodeId, name: "current-owner")
+                    UserDefaults.standard.set(true, forKey: "PoddleOldReceiptReleased")
+                    await account.reconcileDeletion()
+                    await accountChanged(to: account.userId)
+                }
+                .task {
+                    guard UserDefaults.standard.bool(forKey: "PoddleExpireSessionWhilePlaying"), let live = store.dataSource as? LiveStore else { return }
+                    while !player.isPlaying {
+                        guard !Task.isCancelled else { return }
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                    UserDefaults.standard.set(true, forKey: "PoddleForceNoSessionNow")
+                    await live.recheckSessionForTesting()
+                    let actorEnded = await live.userId == nil
+                    UserDefaults.standard.set(actorEnded && appliedAccountUserId != nil, forKey: "PoddleActorEndedFirst")
+                }
                 // `-PoddleSignOut YES`: signs out at launch, the same way Settings does (for unattended checks).
                 .task { if UserDefaults.standard.bool(forKey: "PoddleSignOut") { await account?.signOut() } }
                 // `-PoddleOpenURL <url>`: opens a share link at launch, as if tapped (for unattended checks).
@@ -239,7 +390,12 @@ struct PoddleApp: App {
                     #endif
                     switch phase {
                     // Foreground: ask Convex to re-check feeds not checked in the last 2 minutes.
-                    case .active: if account?.isSignedIn != false { Task { await store.refresh() } }
+                    case .active:
+                        Task {
+                            await account?.reconcileDeletion()
+                            await accountChanged(to: account?.userId)
+                        }
+                        if account?.isSignedIn != false { Task { await store.refresh() } }
                     case .background:
                         if let live = store.dataSource as? LiveStore { Task { await live.flush() } }
                         #if os(iOS)

@@ -21,7 +21,7 @@ public protocol ConvexTransport: Sendable {
 
 public enum TransportError: Error, Sendable, Hashable, LocalizedError {
     /// Not signed in, or the session has run out (`unauthenticated`), or an admin token was
-    /// refused (`unauthorized` / `unconfigured`). Retried once a session is back.
+    /// refused (`unauthorized` / `unconfigured`). Reconcile the account before retrying.
     case unauthorized(String)
     /// The function threw. Usually retrying the same call won't help, but Convex's own hiccups (a
     /// write conflict that ran out of retries, a restart) arrive this way too, so the outbox tries a
@@ -62,12 +62,24 @@ public enum TransportError: Error, Sendable, Hashable, LocalizedError {
 public final class ConvexMobileTransport: ConvexTransport, @unchecked Sendable {
     private let client: MobileConvexClient
     private let socket = SocketWatcher()
+    private let uploadSession: URLSession
+    private let ownsUploadSession: Bool
 
-    public init(deploymentURL: URL) {
+    public init(deploymentURL: URL, uploadSession: URLSession? = nil) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpShouldSetCookies = false
+        self.uploadSession = uploadSession ?? URLSession(configuration: configuration)
+        ownsUploadSession = uploadSession == nil
         client = MobileConvexClient(
             deploymentUrl: deploymentURL.absoluteString, clientId: "poddle-swift", webSocketStateSubscriber: socket
         )
     }
+
+    deinit { if ownsUploadSession { uploadSession.invalidateAndCancel() } }
 
     public func setAuth(_ source: (any AuthTokenSource)?) async {
         try? await client.setAuthCallback(provider: source.map(TokenBridge.init))
@@ -123,12 +135,25 @@ public final class ConvexMobileTransport: ConvexTransport, @unchecked Sendable {
     public func connectionStates() -> AsyncStream<Bool> { socket.stream() }
 
     public func upload(to url: URL, data: Data, contentType: String) async throws -> Data {
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         do {
-            let (body, response) = try await URLSession.shared.upload(for: request, from: data)
+            let (body, response) = try await uploadSession.upload(for: request, from: data)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                if http.statusCode == 401 {
+                    throw TransportError.unauthorized("The upload is no longer authorised.")
+                }
+                // uploads.ts answers 403 for a spent or expired ticket, which an active account
+                // hits too. Treating it as a rejected session would force a refresh and say "Not
+                // authorised". A deleted account is still caught by its live queries.
+                if http.statusCode == 403 {
+                    throw TransportError.refused(code: "uploadExpired", message: "Upload expired. Please choose the file again.")
+                }
+                if http.statusCode == 413 {
+                    throw TransportError.refused(code: "uploadTooLarge", message: "Files must be 16 MB or smaller. Please choose a smaller file.")
+                }
                 throw TransportError.server("Upload failed (\(http.statusCode))")
             }
             return body

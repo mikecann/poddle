@@ -151,6 +151,71 @@ struct WhatsNewTests {
         #expect(Phase.showing(tour).after(.replay(tour)) == nil)
         #expect(Phase.finished.after(.replay(tour)) == .showing(tour))
         #expect(Phase.finished.after(.idle) == nil)
+        #expect(Phase.waitingForIdle(tour).after(.accountChanged(nil)) == .finished)
+        #expect(Phase.waitingForIdle(tour).after(.accountChanged(tour)) == .waitingForIdle(tour))
+        for phase in [Phase.notChecked, .checking, .showing(tour), .finished] { #expect(phase.after(.accountChanged(tour)) == nil) }
+    }
+
+    // MARK: Someone else signs in
+
+    @Test func aWaitingTourLosesTheLastPersonsRequests() async throws {
+        defaults.set(100.0, forKey: WhatsNewRules.chefKitSeenKey)
+        let prompt = launch(chef: [request("a", at: 200, "Something A asked for")])
+        prompt.noteLaunch(isFreshInstall: false)
+        await prompt.check()
+        prompt.noteAccountChange()
+        prompt.noteIdle()
+        let tour = try #require(prompt.tourOnScreen)
+        #expect(tour.pages.map(\.text) == ["c"])
+        // Closing it doesn't count A's request as shown.
+        prompt.dismiss()
+        #expect(prompt.seen?.chefShippedAtMs == 100)
+    }
+
+    @Test func aTourOfOnlyTheLastPersonsRequestsNeverShows() async {
+        defaults.set(100.0, forKey: WhatsNewRules.chefKitSeenKey)
+        let prompt = launch(version: "1.0.3", chef: [request("a", at: 200)])
+        prompt.noteLaunch(isFreshInstall: false)
+        await prompt.check()
+        #expect(prompt.isWaitingForIdle)
+        prompt.noteAccountChange()
+        #expect(prompt.phase == .finished)
+        #expect(!prompt.holdsRatingPopup)
+    }
+
+    @Test func aTourThatsUpClosesAsSeen() async {
+        defaults.set(100.0, forKey: WhatsNewRules.chefKitSeenKey)
+        let prompt = launch(chef: [request("a", at: 200)])
+        prompt.noteLaunch(isFreshInstall: false)
+        await prompt.check()
+        prompt.noteIdle()
+        prompt.noteAccountChange()
+        #expect(prompt.phase == .finished)
+        #expect(prompt.seen == WhatsNewSeen(version: "1.0.6", chefShippedAtMs: 200))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func chefsAnswerForTheLastPersonIsIgnored() async throws {
+        let asked = Gate(), answer = Gate()
+        defer { answer.open() }
+        let ms = nowMs
+        let prompt = WhatsNewPrompt(defaults: defaults, releases: releases, appVersion: "1.0.6",
+                                    now: { Date(timeIntervalSince1970: ms / 1000) }) { _ in
+            asked.open()
+            await answer.wait()
+            return [ChefShippedRequest(id: "a", text: "Something A asked for", shippedAtMs: ms + 1)]
+        }
+        prompt.noteLaunch(isFreshInstall: false)
+        let check = Task { await prompt.check() }
+        await asked.wait()
+        prompt.noteAccountChange()
+        // Still checking: the release's own pages come up for whoever's signed in now.
+        #expect(prompt.phase == .checking)
+        answer.open()
+        await check.value
+        prompt.noteIdle()
+        let tour = try #require(prompt.tourOnScreen)
+        #expect(tour.pages.map(\.text) == ["c"])
+        #expect(tour.chefSeenUpToMs == nil)
     }
 
     @Test func freshInstallNeverShows() async {

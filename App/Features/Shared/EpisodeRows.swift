@@ -147,11 +147,11 @@ struct EpisodeActions {
     func removeDownload(_ item: EpisodeItem) {
         let id = item.id
         let verb = item.isDownloaded ? "Removed download" : "Cancelled download"
-        store.removeDownloadLater(id)
+        let removal = store.removeDownloadLater(id)
         app.undo.show(verb, item.episode.title) {
-            store.cancelDownloadRemoval(id)
+            store.cancelDownloadRemoval(removal)
         } commit: {
-            store.commitDownloadRemoval(id)
+            store.commitDownloadRemoval(removal)
         }
     }
 
@@ -171,8 +171,7 @@ struct EpisodeActions {
         let point = store.restorePoint(podcastId: podcast.id)
         store.unsubscribe(podcast.id)
         app.undo.show("Unsubscribed", podcast.title) {
-            store.resubscribe(podcast.id)
-            store.restore(point)
+            store.resubscribe(podcast.id, restoring: point)
         }
     }
 

@@ -105,21 +105,21 @@ import Testing
         let id = "ep_hardfork_shop"
         #expect(store.download(for: id)?.state == .done)
 
-        store.removeDownloadLater(id)
+        let removal = store.removeDownloadLater(id)
         #expect(store.download(for: id) == nil)
         #expect(store.downloads[id] == nil)
         #expect(store.item(id)?.isDownloaded == false)
 
         // Undo: it was never deleted.
-        store.cancelDownloadRemoval(id)
+        store.cancelDownloadRemoval(removal)
         #expect(store.download(for: id)?.state == .done)
 
         // Expired: now it goes.
-        store.removeDownloadLater(id)
-        store.commitDownloadRemoval(id)
+        let expired = store.removeDownloadLater(id)
+        store.commitDownloadRemoval(expired)
         #expect(store.pendingDownloadRemovals.isEmpty)
         #expect(store.download(for: id) == nil)
-        store.cancelDownloadRemoval(id)
+        store.cancelDownloadRemoval(expired)
         #expect(store.download(for: id) == nil)
     }
 
@@ -200,5 +200,68 @@ import Testing
         #expect(blocks.count == 2)
         guard case let .paragraph(second) = blocks[1] else { Issue.record("not a paragraph"); return }
         #expect(second.runs.compactMap(\.link).first == URL(string: "poddle-seek://3900"))
+    }
+}
+
+@MainActor @Suite struct RetiredUndoTests {
+    @Test func anOldRestorePointCannotChangeTheNextAccount() {
+        let store = MockStore.makeStore(sync: false)
+        let point = store.queueRestorePoint()
+        var next = MockData.snapshot()
+        next.queue = []
+        next.states["ep_hardfork_shop"]?.played = true
+        store.resetForAccountChange(seed: next)
+        let before = store.snapshot
+        store.restore(point)
+        #expect(store.snapshot == before)
+    }
+
+    @Test func accountResetDiscardsPendingDownloadRemovals() {
+        let store = MockStore.makeStore(sync: false)
+        store.removeDownloadLater("ep_hardfork_shop")
+        store.resetForAccountChange(seed: MockData.snapshot())
+        #expect(store.pendingDownloadRemovals.isEmpty)
+    }
+}
+
+@MainActor @Suite struct UndoOwnerFenceTests {
+    @Test func capturedUndoAndTimerCallbacksAreDiscardedWithoutCommit() async throws {
+        let center = UndoCenter(duration: .milliseconds(20))
+        var oldUndos = 0
+        var oldCommits = 0
+        center.show("Removed", "A", undo: { oldUndos += 1 }, commit: { oldCommits += 1 })
+        let captured = try #require(center.toast)
+        center.discard()
+        captured.undo()
+        captured.commit()
+        var newCommits = 0
+        center.show("Removed", "B", undo: {}, commit: { newCommits += 1 })
+        #expect(await eventually { @MainActor in center.toast == nil })
+        #expect(oldUndos == 0 && oldCommits == 0)
+        #expect(newCommits == 1)
+        #expect(center.toast == nil)
+    }
+
+    @Test func oldDownloadCallbacksCannotUndoOrCommitANewOwnersRemoval() {
+        let store = MockStore.makeStore(sync: false)
+        let id = "ep_hardfork_shop"
+        let old = store.removeDownloadLater(id)
+        store.resetForAccountChange(seed: MockData.snapshot())
+        let current = store.removeDownloadLater(id)
+        store.cancelDownloadRemoval(old)
+        store.commitDownloadRemoval(old)
+        #expect(store.pendingDownloadRemovals == [id])
+        store.cancelDownloadRemoval(current)
+        #expect(store.download(for: id)?.state == .done)
+    }
+
+    @Test func anOldSubscriptionUndoCannotFollowAShowForTheNextPerson() {
+        let store = MockStore.makeStore(sync: false)
+        let point = store.restorePoint(podcastId: "pod_syntax")
+        var next = MockData.snapshot()
+        next.podcasts["pod_syntax"]?.subscribed = false
+        store.resetForAccountChange(seed: next)
+        store.resubscribe("pod_syntax", restoring: point)
+        #expect(store.snapshot == next)
     }
 }

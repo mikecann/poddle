@@ -34,3 +34,53 @@ Feature: Signing in
     When they delete their account from Profile
     Then they're still signed out
     And the listener has no account any more
+
+  Scenario: An online device signs out when its account is deleted elsewhere
+    Given the listener follows "Morning Tones" with "Sunrise in A" in Up Next
+    And they've opened Poddle signed in
+    When they press play in the mini player
+    Then it's playing
+    When their account is deleted on another device
+    Then they're still signed out
+    And nothing from "Morning Tones" is on screen
+
+  Scenario: An expired session stops playback and cancels Undo while keeping the cached library
+    Given the listener follows "Morning Tones" with "Sunrise in A" and "Breakfast in C" in Up Next
+    And they've opened Poddle before their session expires during playback
+    When they archive "Breakfast in C" from its menu
+    Then the Undo toast says "Archived"
+    When they press play in the mini player
+    Then they're still signed out
+    And no Undo action is available
+    And playback has stopped and their cached library is kept
+
+  Scenario: A delayed deletion receipt only clears the previous account
+    Given the listener follows "Morning Tones" with "Sunrise in A" in Up Next
+    And another account was deleted while this device kept its receipt
+    And they've opened Poddle with the old receipt delayed until playback
+    When they press play in the mini player
+    Then it's playing
+    And the old account's files are gone and current playback and files remain
+
+  Scenario: A failed old cleanup leaves the current account connected
+    Given the listener follows "Morning Tones" with "Sunrise in A" in Up Next
+    And another account was deleted while this device kept its receipt
+    And they've opened Poddle while the old cleanup cannot yet finish
+    When they press play in the mini player
+    Then it's playing
+    And the old cleanup waits without affecting the current account
+
+  Scenario: A deletion that loses its reply still signs out
+    Given the listener follows "Morning Tones"
+    And they've opened Poddle signed in with a lost deletion reply
+    When they delete their account from Profile
+    Then they're still signed out
+    And the listener has no account any more
+
+  Scenario: Relaunching after deletion finishes clearing local data
+    Given the listener follows "Morning Tones" with "Sunrise in A" in Up Next
+    And they've opened Poddle signed in and pause cleanup after deleting
+    When they delete their account from Profile
+    And they relaunch Poddle without resetting local data
+    Then they're still signed out
+    And deleted account files are gone

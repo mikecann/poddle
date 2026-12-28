@@ -9,6 +9,7 @@ import Observation
 /// - It waits until Poddle's in front and idle on Up Next (the app's WhatsNewDirector says
 ///   when). If that doesn't happen this launch, it's next launch. It never touches playback.
 /// - Closing it any way marks it seen. A fresh install has seen everything already.
+/// - Chef's pages are for whoever was signed in when it asked: they go when the account changes.
 /// - Settings' "What's new" plays the latest release's pages again, any time.
 ///
 /// One of these lives for the app's run; tests make a new one for a new launch.
@@ -37,6 +38,8 @@ public final class WhatsNewPrompt {
             case replay(WhatsNewTour)
             /// Skip, Done, a swipe down or a tap outside.
             case dismiss
+            /// Someone signed in or out: what's left to show without Chef's pages, or nil.
+            case accountChanged(WhatsNewTour?)
         }
 
         /// Where the tour goes on `event`, or nil if that isn't a move it can make from here.
@@ -47,6 +50,8 @@ public final class WhatsNewPrompt {
             case (.checking, .found(nil)): .finished
             case (.waitingForIdle(let tour), .idle): .showing(tour)
             case (.showing, .dismiss): .finished
+            case (.waitingForIdle, .accountChanged(let tour?)): .waitingForIdle(tour)
+            case (.waitingForIdle, .accountChanged(nil)): .finished
             // One at a time: a replay never stacks on a tour that's showing.
             case (.showing, .replay): nil
             case (_, .replay(let tour)): .showing(tour)
@@ -82,6 +87,8 @@ public final class WhatsNewPrompt {
     /// This launch is a fresh install's first: nothing comes up by itself, even a Chef request
     /// that ships before they get past signing in.
     @ObservationIgnored private var isFirstLaunch = false
+    /// Goes up on each account change, so Chef's answer for the last person is never shown.
+    @ObservationIgnored private var accountChanges = 0
 
     /// Debug only: show the tour whatever's been seen (`-PoddleWhatsNew YES`), start on a page
     /// (`-PoddleWhatsNewPage 3`, from 1), and add a made-up Chef request (`-PoddleFakeChefShipped YES`).
@@ -154,7 +161,9 @@ public final class WhatsNewPrompt {
             ? WhatsNewRules.findLatestRelease(in: releases, appVersion: "\(Int.max)")
             : WhatsNewRules.findUnseenRelease(in: releases, appVersion: appVersion, seenVersion: seen.version)
         let chefSinceMs = isForced ? 0 : seen.chefShippedAtMs ?? nowMs
+        let asked = accountChanges
         var requests = await fetchChefShippedInTime(sinceMs: chefSinceMs)
+        if asked != accountChanges { requests = nil }
         if hasFakeChefRequest {
             // Instead of what Chef said, so screenshots always show the same page.
             requests = [ChefShippedRequest(id: "fake", text: "Sleep can now stop at the end of a chapter.", shippedAtMs: nowMs)]
@@ -188,6 +197,15 @@ public final class WhatsNewPrompt {
         let next = WhatsNewRules.getSeenAfterDismissing(tour, seen: seen, appVersion: appVersion)
         self.seen = next
         save(next)
+    }
+
+    /// Someone signed in or out, or their account was deleted. A tour that's up is closed and seen;
+    /// one still waiting keeps its release notes and loses what Chef told the last person.
+    public func noteAccountChange() {
+        accountChanges += 1
+        dismiss()
+        guard case .waitingForIdle(let tour) = phase else { return }
+        send(.accountChanged(tour.withoutChefPages))
     }
 
     @discardableResult

@@ -9,6 +9,7 @@ Feature: Moving from Overcast
     And they've opened Poddle signed in
     When they import the Overcast export from Profile
     Then the import finishes
+    And Poddle removes the uploaded export
     And "Evening Echoes" is in their Library
     And "Morning Tones" is in their Library
     And "Priority Pings" is one of their past shows

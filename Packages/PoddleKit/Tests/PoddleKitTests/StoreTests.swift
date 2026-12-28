@@ -274,12 +274,31 @@ import Testing
         #expect(store.accountGeneration == before + 1)
         #expect(store.stats == nil)
     }
+
+    @Test(arguments: [false, true]) func aRefreshThatFailsAfterTheAccountChangedSaysNothing(accountChanges: Bool) async {
+        let source = ChaptersSource()
+        let store = PoddleStore(dataSource: source, sync: false)
+        let refresh = Task { await store.refresh() }
+        #expect(await eventually { await source.isRefreshing })
+        if accountChanges { store.resetForAccountChange() }
+        await source.failRefresh()
+        await refresh.value
+        #expect((store.lastError == nil) == accountChanges)
+    }
 }
 
 /// Answers chapters with nothing until it's "online", like a fetch that failed or was cut off.
+/// A refresh waits until it's told to fail.
 private actor ChaptersSource: PoddleDataSource {
     var online = false
     func goOnline() { online = true }
+    private var refreshing: CheckedContinuation<Void, Never>?
+    var isRefreshing: Bool { refreshing != nil }
+    func failRefresh() { refreshing?.resume(); refreshing = nil }
+    func refresh(podcastId: String?) async throws {
+        await withCheckedContinuation { refreshing = $0 }
+        throw URLError(.timedOut)
+    }
     func recordSessions(_ sessions: [SessionInput]) async throws {}
     func registerDevice(apnsToken: String, environment: APNsEnvironment) async throws {}
     func snapshots() async -> AsyncStream<LibrarySnapshot> { AsyncStream { $0.finish() } }

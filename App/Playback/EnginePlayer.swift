@@ -119,9 +119,9 @@ final class EnginePlayer: PoddlePlayer {
         Task {
             // Chapters and artwork go in the item, so give them a moment before loading.
             async let fetchedChapters = withTimeout(seconds: 2) { await self.store.chapters(for: episodeId) }
-            async let artwork = withTimeout(seconds: 2) { await Self.artworkData(for: item) }
+            async let artwork = self.artworkData(for: item, generation: generation)
             let loadedChapters = await fetchedChapters ?? self.chapters
-            let art = await artwork ?? nil
+            let art = await artwork
             guard generation == self.loadGeneration else { return }
             self.chapters = loadedChapters
             // Another device (or the server, after a relaunch) may have moved it on meanwhile.
@@ -208,9 +208,9 @@ final class EnginePlayer: PoddlePlayer {
     }
 
     func unload() {
+        loadGeneration += 1  // a load still fetching chapters and artwork mustn't start afterwards
         pause()
         engine.unload()
-        loadGeneration += 1  // a load still fetching chapters and artwork mustn't start afterwards
         setSleepTimer(.off)  // signing out: the next person doesn't inherit a timer
         currentEpisodeId = nil
         pendingPosition = 0
@@ -443,9 +443,21 @@ final class EnginePlayer: PoddlePlayer {
 
     // MARK: - Helpers
 
-    private static func artworkData(for item: EpisodeItem) async -> Data? {
-        guard let s = item.episode.artworkURL ?? item.podcast.artworkURL, let url = URL(string: s) else { return nil }
-        return try? await URLSession.shared.data(from: url).0
+    /// For the lock screen. The show's picture is kept with the account's other thumbnails, so it isn't
+    /// fetched at every play. An episode's own isn't, or there'd be one for everything ever played. If
+    /// neither comes in time (offline, say), it's the biggest size of the show's that's already here.
+    private func artworkData(for item: EpisodeItem, generation: Int) async -> Data? {
+        let pixels = 832 // Now Playing's size on most iPhones, so they share it.
+        let show = item.podcast.artworkURL.flatMap(URL.init(string:)), own = item.episode.artworkURL.flatMap(URL.init(string:))
+        let loaded = await withTimeout(seconds: 2) { () -> Data? in
+            if let own, own != show, let data = await ArtworkThumbnails.shared.data(own, pixels: pixels, keep: false) { return data }
+            // Someone else may have signed in meanwhile, and it would be kept with their pictures.
+            guard let show, generation == self.loadGeneration else { return nil }
+            return await ArtworkThumbnails.shared.data(show, pixels: pixels, keep: true)
+        }
+        if let data = loaded ?? nil { return data }
+        guard let show, generation == loadGeneration else { return nil }
+        return await ArtworkThumbnails.shared.kept(show, upTo: pixels)
     }
 }
 

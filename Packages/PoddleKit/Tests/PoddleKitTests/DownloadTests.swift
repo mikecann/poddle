@@ -292,7 +292,8 @@ private let sydney: Calendar = {
         _ = manager.request("ep1", url: try sampleFile())
         await waitFor { manager.records["ep1"]?.state == .done }
         // A second task for the same episode (a relaunch race) is cancelled or fails afterwards.
-        manager.handle(.failed("ep1", taskId: 9_999, message: "cancelled", resumeData: nil))
+        manager.handle(.failed("ep1", taskId: 9_999, message: "cancelled", resumeData: nil,
+                               transferId: try #require(manager.records["ep1"]?.transferId), ownerKey: manager.ownerKey))
         #expect(manager.localFile(for: "ep1") != nil)
     }
 
@@ -430,7 +431,7 @@ private let sydney: Calendar = {
 
         // Failures free slots too.
         let taskId = try #require(manager.taskIdentifier(for: "d"))
-        manager.handle(.failed("d", taskId: taskId, message: "nope", resumeData: nil))
+        manager.handle(.failed("d", taskId: taskId, message: "nope", resumeData: nil, transferId: try #require(manager.records["d"]?.transferId), ownerKey: manager.ownerKey))
         #expect(manager.records["d"]?.state == .failed)
         #expect(manager.records["c"]?.state == .downloading)
         for id in ["c", "d", "tap"] { manager.remove(id) }
@@ -486,7 +487,8 @@ private let sydney: Calendar = {
 
         manager.request(queued, url: slow("progress"))
         let taskId = try #require(manager.taskIdentifier(for: queued))
-        manager.handle(.progress(queued, taskId: taskId, written: 1_000, expected: 100_000))
+        let transferId = try #require(manager.records[queued]?.transferId)
+        manager.handle(.progress(queued, taskId: taskId, written: 1_000, expected: 100_000, transferId: transferId, ownerKey: manager.ownerKey))
         #expect(store.download(for: queued)?.state == .downloading)
 
         let lists: [(String, () -> Void)] = [
@@ -499,20 +501,20 @@ private let sydney: Calendar = {
                 clock = clock.addingTimeInterval(1) // past the 4-a-second throttle
                 written += 4_000
                 let fired = invalidates(read) {
-                    manager.handle(.progress(queued, taskId: taskId, written: written, expected: 100_000))
+                    manager.handle(.progress(queued, taskId: taskId, written: written, expected: 100_000, transferId: transferId, ownerKey: manager.ownerKey))
                 }
                 #expect(!fired, "progress invalidated \(name)")
             }
         }
         clock = clock.addingTimeInterval(1)
         #expect(invalidates({ _ = progress.fraction }) {
-            manager.handle(.progress(queued, taskId: taskId, written: 50_000, expected: 100_000))
+            manager.handle(.progress(queued, taskId: taskId, written: 50_000, expected: 100_000, transferId: transferId, ownerKey: manager.ownerKey))
         })
         #expect(progress.fraction == 0.5)
         #expect(manager.records[queued]?.bytesWritten == 1_000) // untouched since the first bytes
 
         let done = invalidates({ _ = store.queue; _ = store.inbox; _ = store.item(queued) }) {
-            manager.handle(.finished(queued, taskId: taskId, fileName: "progress.mp3", bytes: 100_000))
+            manager.handle(.finished(queued, taskId: taskId, fileName: "progress.mp3", bytes: 100_000, transferId: transferId, ownerKey: manager.ownerKey))
         }
         #expect(done)
         #expect(store.item(queued)?.isDownloaded == true)
@@ -532,3 +534,905 @@ func invalidates(_ read: () -> Void, by change: () -> Void) -> Bool {
 }
 
 private final class Flag: @unchecked Sendable { var value = false }
+
+@Suite struct DeletedDownloadTests {
+    @Test func lateFilesAndResumeDataCannotReturnAfterAccountCleanup() throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        try FileManager.default.createDirectory(at: disk.directory, withIntermediateDirectories: true)
+        let delegate = SessionDelegate(directory: disk.directory)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: URL(string: "https://example.invalid/episode.mp3")!)
+        task.taskDescription = "old-episode"
+        delegate.register(task.taskIdentifier)
+        try delegate.eraseStoredFiles()
+        let downloaded = disk.directory.appending(path: "old-temp")
+        try Data("old audio".utf8).write(to: downloaded)
+        delegate.urlSession(session, downloadTask: task, didFinishDownloadingTo: downloaded)
+        let resume = disk.directory.appending(path: ".resume/old.resume")
+        delegate.saveResume(Data("old resume".utf8), at: resume, episodeId: "old-episode", transferId: "retired-transfer", ownerKey: disk.directory.standardizedFileURL.path())
+        #expect(!FileManager.default.fileExists(atPath: disk.directory.appending(path: "old-episode.mp3").path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: resume.path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: downloaded.path(percentEncoded: false)))
+    }
+}
+
+@Suite struct RelaunchedDownloadPrivacyTests {
+    @Test func anUnknownCompletionCannotMoveAudioAfterDelegateRelaunch() throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        let previous = SessionDelegate(directory: disk.directory)
+        try previous.eraseStoredFiles()
+        // The system can redeliver a task before a new manager's getAllTasks callback.
+        let relaunched = SessionDelegate(directory: disk.directory)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let old = session.downloadTask(with: URL(string: "https://example.invalid/private-episode.mp3")!)
+        old.taskDescription = "deleted-episode"
+        let temporary = FileManager.default.temporaryDirectory.appending(path: "poddle-old-completion-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try Data("deleted audio".utf8).write(to: temporary)
+        relaunched.urlSession(session, downloadTask: old, didFinishDownloadingTo: temporary)
+        #expect(!FileManager.default.fileExists(atPath: disk.directory.appending(path: "deleted-episode.mp3").path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: temporary.path(percentEncoded: false)))
+    }
+}
+
+extension RelaunchedDownloadPrivacyTests {
+    @Test func aCompletionNeedsItsPersistedTransferEvenBeforeReattachment() throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        try FileManager.default.createDirectory(at: disk.directory, withIntermediateDirectories: true)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let token = UUID().uuidString
+        var record = DownloadRecord(episodeId: "kept", remoteURL: "https://example.invalid/kept.mp3", state: .downloading,
+                                    taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        record.transferId = token
+        try JSONEncoder().encode(["kept": record]).write(to: disk.directory.appending(path: "downloads.json"), options: .atomic)
+        let delegate = SessionDelegate(directory: disk.directory)
+        let task = session.downloadTask(with: URL(string: record.remoteURL)!)
+        task.taskDescription = DownloadTaskIdentity(episodeId: "kept", transferId: token, ownerKey: disk.directory.standardizedFileURL.path()).description
+        let temporary = FileManager.default.temporaryDirectory.appending(path: "poddle-kept-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try Data("kept audio".utf8).write(to: temporary)
+        // It has not registered this task in memory: disk authorization permits the OS callback.
+        delegate.urlSession(session, downloadTask: task, didFinishDownloadingTo: temporary)
+        #expect(FileManager.default.fileExists(atPath: disk.directory.appending(path: "kept-\(token).mp3").path(percentEncoded: false)))
+
+        try delegate.eraseStoredFiles()
+        let relaunched = SessionDelegate(directory: disk.directory)
+        let late = FileManager.default.temporaryDirectory.appending(path: "poddle-late-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: late) }
+        try Data("retired audio".utf8).write(to: late)
+        relaunched.urlSession(session, downloadTask: task, didFinishDownloadingTo: late)
+        #expect(!FileManager.default.fileExists(atPath: disk.directory.appending(path: "kept-\(token).mp3").path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: late.path(percentEncoded: false)))
+        let resume = disk.directory.appending(path: ".resume/kept.resume")
+        relaunched.saveResume(Data("retired resume".utf8), at: resume, episodeId: "kept", transferId: token, ownerKey: disk.directory.standardizedFileURL.path())
+        #expect(!FileManager.default.fileExists(atPath: resume.path(percentEncoded: false)))
+    }
+
+    @Test @MainActor func cleanupWaitsForSystemTasksAndRejectsTheirLateCallbacksAfterRelaunch() async throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        let enumeration = DelayedDownloadEnumeration()
+        let defaults = UserDefaults(suiteName: "poddle-retirement-\(UUID().uuidString)")!
+        let manager = DownloadManager(directory: disk.directory, configuration: .ephemeral, monitor: nil, defaults: defaults,
+                                      taskEnumerator: enumeration.take)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let forgotten = session.downloadTask(with: URL(string: "https://example.invalid/deleted.mp3")!)
+        forgotten.taskDescription = DownloadTaskIdentity(episodeId: "deleted", transferId: "old-transfer", ownerKey: manager.ownerKey).description
+        let finished = DownloadTestFlag()
+        let retirement = Task { try await manager.cancelAllForAccountDeletion(); finished.value = true }
+        for _ in 0..<100 where enumeration.count < 2 { await Task.yield() }
+        #expect(enumeration.count == 2) // initial reattachment and the cleanup's enumeration
+        #expect(!finished.value)
+        enumeration.answer([forgotten])
+        try await retirement.value
+        #expect(finished.value)
+        #expect(forgotten.state == .canceling || forgotten.state == .completed)
+        try manager.eraseForAccountDeletion()
+
+        // Model another process with a new delegate and no main-actor event receiver.
+        let relaunched = SessionDelegate(directory: disk.directory)
+        let temporary = FileManager.default.temporaryDirectory.appending(path: "poddle-after-retirement-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try Data("old audio".utf8).write(to: temporary)
+        relaunched.urlSession(session, downloadTask: forgotten, didFinishDownloadingTo: temporary)
+        #expect(!FileManager.default.fileExists(atPath: disk.directory.appending(path: "deleted.mp3").path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: temporary.path(percentEncoded: false)))
+    }
+}
+
+private final class DelayedDownloadEnumeration: @unchecked Sendable {
+    private let lock = NSLock()
+    private var callbacks: [@Sendable ([URLSessionTask]) -> Void] = []
+    var count: Int { lock.withLock { callbacks.count } }
+    func take(_ callback: @escaping @Sendable ([URLSessionTask]) -> Void) { lock.withLock { callbacks.append(callback) } }
+    func answer(_ tasks: [URLSessionTask]) {
+        let pending = lock.withLock { let pending = callbacks; callbacks = []; return pending }
+        for callback in pending { callback(tasks) }
+    }
+}
+
+private final class DownloadTestFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = false
+    var value: Bool {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
+extension RelaunchedDownloadPrivacyTests {
+    @Test func aDifferentDelegateCannotEraseBetweenAuthorizationAndTheFileMove() async throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        try FileManager.default.createDirectory(at: disk.directory, withIntermediateDirectories: true)
+        var record = DownloadRecord(episodeId: "private", remoteURL: "https://example.invalid/private.mp3", state: .downloading,
+                                    taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        record.transferId = "authorized-transfer"
+        try JSONEncoder().encode(["private": record]).write(to: disk.directory.appending(path: "downloads.json"), options: .atomic)
+        let authorized = DispatchSemaphore(value: 0)
+        let releaseMove = DispatchSemaphore(value: 0)
+        let callbackFinished = DispatchSemaphore(value: 0)
+        let eraseStarted = DispatchSemaphore(value: 0)
+        let eraseFinished = DispatchSemaphore(value: 0)
+        let callback = SessionDelegate(directory: disk.directory, moveFile: { source, destination in
+            authorized.signal() // durable authorization was read, but the file has not moved
+            releaseMove.wait()
+            try FileManager.default.moveItem(at: source, to: destination)
+        })
+        let relaunched = SessionDelegate(directory: disk.directory)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: URL(string: record.remoteURL)!)
+        task.taskDescription = DownloadTaskIdentity(episodeId: "private", transferId: "authorized-transfer", ownerKey: disk.directory.standardizedFileURL.path()).description
+        let temporary = FileManager.default.temporaryDirectory.appending(path: "poddle-interleaved-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try Data("private audio".utf8).write(to: temporary)
+        DispatchQueue.global().async {
+            callback.urlSession(session, downloadTask: task, didFinishDownloadingTo: temporary)
+            callbackFinished.signal()
+        }
+        let entered = await Task.detached { waitForDownloadSignal(authorized) }.value
+        #expect(entered)
+        DispatchQueue.global().async {
+            eraseStarted.signal()
+            try? relaunched.eraseStoredFiles()
+            eraseFinished.signal()
+        }
+        let attempted = await Task.detached { waitForDownloadSignal(eraseStarted) }.value
+        #expect(attempted)
+        // A separate delegate must wait for the authorized callback's move before erasing.
+        let erasedEarly = await Task.detached { waitForDownloadSignal(eraseFinished, seconds: 0.1) }.value
+        #expect(!erasedEarly)
+        releaseMove.signal()
+        let moved = await Task.detached { waitForDownloadSignal(callbackFinished) }.value
+        #expect(moved)
+        if !erasedEarly {
+            let erased = await Task.detached { waitForDownloadSignal(eraseFinished) }.value
+            #expect(erased)
+        }
+        #expect(!FileManager.default.fileExists(atPath: disk.directory.appending(path: "private-authorized-transfer.mp3").path(percentEncoded: false)))
+    }
+}
+
+@Suite @MainActor struct DownloadOwnerTests {
+    @Test func aLateConfirmationErasesOnlyTheOldOwnerAndPreservesTheNewOwner() async throws {
+        let root = tempDisk(); defer { root.erase() }
+        let a = root.directory.appending(path: "owner-a/Downloads")
+        let b = root.directory.appending(path: "owner-b/Downloads")
+        let files = FileManager.default
+        for directory in [a, b] { try files.createDirectory(at: directory, withIntermediateDirectories: true) }
+        var record = DownloadRecord(episodeId: "same", remoteURL: "https://example.invalid/same.mp3", state: .done,
+                                    fileName: "kept.mp3", taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        record.bytesWritten = 10
+        for (directory, content) in [(a, "A's audio"), (b, "B's audio")] {
+            try Data(content.utf8).write(to: directory.appending(path: "kept.mp3"))
+            try JSONEncoder().encode(["same": record]).write(to: directory.appending(path: "downloads.json"), options: .atomic)
+        }
+        let manager = DownloadManager(directory: a, ownerKey: "A", configuration: .ephemeral, monitor: nil,
+                                      taskEnumerator: { $0([]) })
+        #expect(manager.localFile(for: "same") == a.appending(path: "kept.mp3"))
+        await manager.switchOwner(to: b, ownerKey: "B")
+        let before = try Data(contentsOf: b.appending(path: "downloads.json"))
+        #expect(manager.localFile(for: "same") == b.appending(path: "kept.mp3"))
+        #expect(files.fileExists(atPath: a.appending(path: "kept.mp3").path(percentEncoded: false)))
+        try await manager.eraseOwner(directory: a, ownerKey: "A")
+        #expect(manager.ownerKey == "B")
+        #expect(manager.localFile(for: "same") == b.appending(path: "kept.mp3"))
+        #expect(try Data(contentsOf: b.appending(path: "kept.mp3")) == Data("B's audio".utf8))
+        #expect(try Data(contentsOf: b.appending(path: "downloads.json")) == before)
+        #expect(!files.fileExists(atPath: a.appending(path: "kept.mp3").path(percentEncoded: false)))
+        manager.handle(.finished("same", taskId: 999, fileName: "kept.mp3", bytes: 99,
+                                 transferId: "old-A", ownerKey: "A"))
+        #expect(try Data(contentsOf: b.appending(path: "kept.mp3")) == Data("B's audio".utf8))
+        #expect(manager.records["same"]?.state == .done)
+    }
+
+    @Test func aForeignOwnerCannotWriteEvenWhenEpisodeAndTransferIdentifiersMatch() throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        try FileManager.default.createDirectory(at: disk.directory, withIntermediateDirectories: true)
+        var record = DownloadRecord(episodeId: "same", remoteURL: "https://example.invalid/same.mp3", state: .downloading,
+                                    taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        record.transferId = "same-transfer"
+        try JSONEncoder().encode(["same": record]).write(to: disk.directory.appending(path: "downloads.json"), options: .atomic)
+        let kept = disk.directory.appending(path: "same-same-transfer.mp3")
+        try Data("B's existing audio".utf8).write(to: kept)
+        let delegate = SessionDelegate(directory: disk.directory, ownerKey: "B")
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let old = session.downloadTask(with: URL(string: record.remoteURL)!)
+        old.taskDescription = DownloadTaskIdentity(episodeId: "same", transferId: "same-transfer", ownerKey: "A").description
+        let temporary = FileManager.default.temporaryDirectory.appending(path: "poddle-foreign-owner-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try Data("A's old audio".utf8).write(to: temporary)
+        delegate.urlSession(session, downloadTask: old, didFinishDownloadingTo: temporary)
+        #expect(try Data(contentsOf: kept) == Data("B's existing audio".utf8))
+        #expect(FileManager.default.fileExists(atPath: temporary.path(percentEncoded: false)))
+    }
+
+    @Test func erasingAnotherOwnerDoesNotCancelTheCurrentOwnersBackgroundTask() async throws {
+        let root = tempDisk(); defer { root.erase() }
+        let a = root.directory.appending(path: "a")
+        let b = root.directory.appending(path: "b")
+        try FileManager.default.createDirectory(at: b, withIntermediateDirectories: true)
+        var record = DownloadRecord(episodeId: "same", remoteURL: "https://example.invalid/same.mp3", state: .downloading,
+                                    taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        record.transferId = "B-transfer"
+        try JSONEncoder().encode(["same": record]).write(to: b.appending(path: "downloads.json"), options: .atomic)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let old = session.downloadTask(with: URL(string: record.remoteURL)!)
+        old.taskDescription = DownloadTaskIdentity(episodeId: "same", transferId: "A-transfer", ownerKey: "A").description
+        let kept = session.downloadTask(with: URL(string: record.remoteURL)!)
+        kept.taskDescription = DownloadTaskIdentity(episodeId: "same", transferId: "B-transfer", ownerKey: "B").description
+        let enumeration = DelayedDownloadEnumeration()
+        let manager = DownloadManager(directory: b, ownerKey: "B", configuration: .ephemeral, monitor: nil,
+                                      taskEnumerator: enumeration.take)
+        enumeration.answer([kept])
+        for _ in 0..<1000 where manager.taskIdentifier(for: "same") == nil { await Task.yield() }
+        #expect(manager.taskIdentifier(for: "same") == kept.taskIdentifier)
+        let erase = Task { try await manager.eraseOwner(directory: a, ownerKey: "A") }
+        for _ in 0..<1000 where enumeration.count == 0 { await Task.yield() }
+        enumeration.answer([old, kept])
+        try await erase.value
+        #expect(old.state == .canceling || old.state == .completed)
+        #expect(kept.state == .suspended)
+        #expect(manager.taskIdentifier(for: "same") == kept.taskIdentifier)
+        #expect(manager.records["same"]?.transferId == "B-transfer")
+    }
+}
+
+/// Keep the blocking wait off the main actor while the callback and erase run on dispatch queues.
+private func waitForDownloadSignal(_ signal: DispatchSemaphore, seconds: Double = 5) -> Bool {
+    signal.wait(timeout: .now() + seconds) == .success
+}
+
+extension DownloadOwnerTests {
+    @Test func aDuplicateFinishPreservesTheFileAnotherManagerAlreadyCommitted() throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        try FileManager.default.createDirectory(at: disk.directory, withIntermediateDirectories: true)
+        var record = DownloadRecord(episodeId: "same", remoteURL: "https://example.invalid/same.mp3", state: .downloading,
+                                    taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        record.transferId = "transfer"
+        try JSONEncoder().encode(["same": record]).write(to: disk.directory.appending(path: "downloads.json"))
+        let file = disk.directory.appending(path: "same-transfer.mp3")
+        try Data("valid downloaded audio".utf8).write(to: file)
+        let old = DownloadManager(directory: disk.directory, ownerKey: "A", configuration: .ephemeral,
+                                  monitor: nil, taskEnumerator: DelayedDownloadEnumeration().take)
+        let current = DownloadManager(directory: disk.directory, ownerKey: "A", configuration: .ephemeral,
+                                      monitor: nil, taskEnumerator: DelayedDownloadEnumeration().take)
+        let finished = SessionDelegate.Event.finished("same", taskId: 123, fileName: file.lastPathComponent,
+                                                       bytes: 22, transferId: "transfer", ownerKey: "A")
+        current.handle(finished)
+        let saved = try Data(contentsOf: disk.directory.appending(path: "downloads.json"))
+        old.handle(finished)
+        #expect(current.localFile(for: "same") == file)
+        #expect(FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
+        #expect(try Data(contentsOf: disk.directory.appending(path: "downloads.json")) == saved)
+    }
+
+    @Test(arguments: [false, true]) func anotherManagersEraseFencesOldErrorsProgressAndMetadata(resume: Bool) throws {
+        let root = tempDisk(); defer { root.erase() }
+        let disk = LiveDisk(directory: root.directory.appending(path: "Application Support/Owner/Downloads"))
+        try FileManager.default.createDirectory(at: disk.directory, withIntermediateDirectories: true)
+        var record = DownloadRecord(episodeId: "private", remoteURL: "https://example.invalid/private.mp3", state: .downloading,
+                                    taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        record.transferId = "old-transfer"
+        let saved = try JSONEncoder().encode(["private": record])
+        try saved.write(to: disk.directory.appending(path: "downloads.json"))
+        let old = DownloadManager(directory: disk.directory, ownerKey: "A", configuration: .ephemeral,
+                                  monitor: nil, taskEnumerator: DelayedDownloadEnumeration().take)
+        let newer = DownloadManager(directory: disk.directory, ownerKey: "A", configuration: .ephemeral,
+                                    monitor: nil, taskEnumerator: DelayedDownloadEnumeration().take)
+        let oldDelegate = SessionDelegate(directory: disk.directory, ownerKey: "A")
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: URL(string: record.remoteURL)!)
+        task.taskDescription = DownloadTaskIdentity(episodeId: "private", transferId: "old-transfer", ownerKey: "A").description
+        let forwarded = DownloadTestFlag()
+        oldDelegate.send = { _ in forwarded.value = true }
+        try newer.eraseForAccountDeletion()
+        // The old manager's independent session permit still says true; disk retirement wins.
+        #expect(!old.hasActiveOwner)
+        old.handle(.progress("private", taskId: task.taskIdentifier, written: 50, expected: 100,
+                             transferId: "old-transfer", ownerKey: "A"))
+        #expect(old.records["private"]?.bytesWritten == 0)
+        old.handle(.failed("private", taskId: task.taskIdentifier, message: "Old failure",
+                           resumeData: resume ? Data("private resume".utf8) : nil, transferId: "old-transfer", ownerKey: "A"))
+        old.setLoudness(-99, for: "private")
+        old.setInForeground(false)
+        old.setOrder(["private"])
+        old.request("new", url: URL(fileURLWithPath: "/dev/null"))
+        oldDelegate.saveRecords(saved, in: disk.directory)
+        let resumeURL = old.resumeURL("private")
+        oldDelegate.saveResume(Data("private resume".utf8), at: resumeURL, episodeId: "private", transferId: "old-transfer", ownerKey: "A")
+        oldDelegate.urlSession(session, downloadTask: task, didWriteData: 50, totalBytesWritten: 50, totalBytesExpectedToWrite: 100)
+        oldDelegate.urlSession(session, task: task, didCompleteWithError: URLError(.networkConnectionLost))
+        #expect(!forwarded.value)
+        #expect(old.records["new"] == nil)
+        #expect(old.records["private"]?.loudness == nil)
+        #expect(!FileManager.default.fileExists(atPath: disk.directory.appending(path: "downloads.json").path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: resumeURL.path(percentEncoded: false)))
+        let relaunched = DownloadManager(directory: disk.directory, ownerKey: "A", configuration: .ephemeral,
+                                         monitor: nil, taskEnumerator: { $0([]) })
+        relaunched.request("new", url: URL(fileURLWithPath: "/dev/null"))
+        #expect(!relaunched.hasActiveOwner && relaunched.records.isEmpty)
+    }
+
+    @Test func erasingAFromBRetiresOnlyAAndSurvivesRemovalOfAsWholeDirectory() async throws {
+        let root = tempDisk(); defer { root.erase() }
+        let support = root.directory.appending(path: "Application Support")
+        let a = support.appending(path: "A/Downloads")
+        let b = support.appending(path: "B/Downloads")
+        let retiredA = support.appending(path: ".retired/A")
+        let retiredB = support.appending(path: ".retired/B")
+        var record = DownloadRecord(episodeId: "private", remoteURL: "https://example.invalid/private.mp3", state: .downloading,
+                                    taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        record.transferId = "A-transfer"
+        try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true)
+        try JSONEncoder().encode(["private": record]).write(to: a.appending(path: "downloads.json"))
+        let aEnumeration = DelayedDownloadEnumeration()
+        let old = DownloadManager(directory: a, ownerKey: "A", retirementURL: retiredA, configuration: .ephemeral,
+                                  monitor: nil, taskEnumerator: aEnumeration.take)
+        let oldDelegate = SessionDelegate(directory: a, ownerKey: "A", retirementURL: retiredA)
+        let stale = try Data(contentsOf: a.appending(path: "downloads.json"))
+        record.transferId = "B-transfer"
+        try FileManager.default.createDirectory(at: b, withIntermediateDirectories: true)
+        try JSONEncoder().encode(["private": record]).write(to: b.appending(path: "downloads.json"))
+        let before = try Data(contentsOf: b.appending(path: "downloads.json"))
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let aTask = session.downloadTask(with: URL(string: record.remoteURL)!)
+        aTask.taskDescription = DownloadTaskIdentity(episodeId: "private", transferId: "A-transfer", ownerKey: "A").description
+        let bTask = session.downloadTask(with: URL(string: record.remoteURL)!)
+        bTask.taskDescription = DownloadTaskIdentity(episodeId: "private", transferId: "B-transfer", ownerKey: "B").description
+        let bEnumeration = DelayedDownloadEnumeration()
+        let current = DownloadManager(directory: b, ownerKey: "B", retirementURL: retiredB, configuration: .ephemeral,
+                                      monitor: nil, taskEnumerator: bEnumeration.take)
+        bEnumeration.answer([bTask])
+        for _ in 0..<1000 where current.taskIdentifier(for: "private") == nil { await Task.yield() }
+        let erasing = Task { try await current.eraseOwner(directory: a, ownerKey: "A", retirementURL: retiredA) }
+        for _ in 0..<1000 where bEnumeration.count == 0 { await Task.yield() }
+        bEnumeration.answer([aTask, bTask])
+        try await erasing.value
+        aEnumeration.answer([aTask, bTask])
+        for _ in 0..<100 { await Task.yield() }
+        #expect(FileManager.default.fileExists(atPath: retiredA.path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: retiredB.path(percentEncoded: false)))
+        #expect(current.hasActiveOwner && bTask.state == .suspended)
+        #expect(try Data(contentsOf: b.appending(path: "downloads.json")) == before)
+        try FileManager.default.removeItem(at: a.deletingLastPathComponent())
+        try FileManager.default.createDirectory(at: a.appending(path: ".resume"), withIntermediateDirectories: true)
+        oldDelegate.saveRecords(stale, in: a)
+        old.request("late", url: URL(fileURLWithPath: "/dev/null"))
+        #expect(!old.hasActiveOwner && old.records["late"] == nil)
+        #expect(!FileManager.default.fileExists(atPath: a.appending(path: "downloads.json").path(percentEncoded: false)))
+        #expect(current.hasActiveOwner && bTask.state == .suspended)
+    }
+
+    @Test func ordinarySignOutPreservesAudioAndANewSignInCanResumeTheSameOwner() async throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        let account = Account(config: LiveConfig(deploymentURL: URL(string: "http://127.0.0.1:3450")!),
+                              store: MemorySessionStore(), http: FakeAuthServer())
+        try await account.signInForTesting(email: nil)
+        let previousPermit = account.sessionPermit(userId: "user-1")
+        try FileManager.default.createDirectory(at: disk.directory, withIntermediateDirectories: true)
+        let file = disk.directory.appending(path: "kept.mp3")
+        try Data("kept audio".utf8).write(to: file)
+        let record = DownloadRecord(episodeId: "kept", remoteURL: "https://example.invalid/kept.mp3", state: .done,
+                                    fileName: "kept.mp3", taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        try JSONEncoder().encode(["kept": record]).write(to: disk.directory.appending(path: "downloads.json"))
+        let manager = DownloadManager(directory: disk.directory, ownerKey: "A", ownerIsCurrent: previousPermit,
+                                      configuration: .ephemeral, monitor: nil, taskEnumerator: { $0([]) })
+        let observer = account.observeSessionChanges { _ in
+            if !manager.hasActiveOwner { manager.suspendOwner() }
+        }
+        defer { account.removeSessionObserver(observer) }
+        await account.signOut()
+        #expect(!manager.hasActiveOwner)
+        #expect(manager.localFile(for: "kept") == nil)
+        #expect(FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
+        try await account.signInForTesting(email: nil)
+        await manager.switchOwner(to: disk.directory, ownerKey: "A", ownerIsCurrent: account.sessionPermit(userId: "user-1"))
+        #expect(!previousPermit())
+        #expect(manager.hasActiveOwner)
+        #expect(manager.localFile(for: "kept") == file)
+    }
+
+    @Test func reauthenticationDuringAnOwnerSwitchPreservesThePreviousDiskRecordsForRetry() async throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        let account = Account(config: LiveConfig(deploymentURL: URL(string: "http://127.0.0.1:3450")!),
+                              store: MemorySessionStore(), http: FakeAuthServer())
+        try await account.signInForTesting(email: nil)
+        try FileManager.default.createDirectory(at: disk.directory, withIntermediateDirectories: true)
+        let file = disk.directory.appending(path: "kept.mp3")
+        try Data("kept audio".utf8).write(to: file)
+        let record = DownloadRecord(episodeId: "kept", remoteURL: "https://example.invalid/kept.mp3", state: .done,
+                                    fileName: "kept.mp3", taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        try JSONEncoder().encode(["kept": record]).write(to: disk.directory.appending(path: "downloads.json"))
+        let enumeration = DelayedDownloadEnumeration()
+        let manager = DownloadManager(directory: disk.directory, ownerKey: "A", ownerIsCurrent: account.sessionPermit(userId: "user-1"),
+                                      configuration: .ephemeral, monitor: nil, taskEnumerator: enumeration.take)
+        let observer = account.observeSessionChanges { _ in
+            if !manager.hasActiveOwner { manager.suspendOwner() }
+        }
+        defer { account.removeSessionObserver(observer) }
+        enumeration.answer([])
+        for _ in 0..<100 { await Task.yield() }
+        await account.signOut()
+        try await account.signInForTesting(email: nil)
+        let permit = account.sessionPermit(userId: "user-1")
+        let switching = Task { await manager.switchOwner(to: disk.directory, ownerKey: "A", ownerIsCurrent: permit) }
+        for _ in 0..<1000 where enumeration.count == 0 { await Task.yield() }
+        await account.signOut()
+        try await account.signInForTesting(email: nil)
+        enumeration.answer([])
+        await switching.value
+        #expect(!manager.hasActiveOwner)
+        #expect(manager.localFile(for: "kept") == nil)
+        let retry = Task {
+            await manager.switchOwner(to: disk.directory, ownerKey: "A", ownerIsCurrent: account.sessionPermit(userId: "user-1"))
+        }
+        for _ in 0..<1000 where enumeration.count == 0 { await Task.yield() }
+        enumeration.answer([])
+        await retry.value
+        #expect(manager.hasActiveOwner)
+        #expect(manager.localFile(for: "kept") == file)
+        #expect(manager.records["kept"] == record)
+    }
+
+    @Test func aBackgroundDeletionRevokesDownloadsBeforeAnySceneHandlesTheAccountChange() async throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        let account = Account(config: LiveConfig(deploymentURL: URL(string: "http://127.0.0.1:3450")!),
+                              store: MemorySessionStore(), http: FakeAuthServer())
+        try await account.signInForTesting(email: nil)
+        let permit = account.sessionPermit(userId: "user-1")
+        try FileManager.default.createDirectory(at: disk.directory, withIntermediateDirectories: true)
+        var active = DownloadRecord(episodeId: "active", remoteURL: "https://example.invalid/active.mp3", state: .downloading,
+                                    taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        active.transferId = "old-transfer"
+        let queued = DownloadRecord(episodeId: "queued", remoteURL: "https://example.invalid/queued.mp3", state: .queued,
+                                    taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        try JSONEncoder().encode(["active": active, "queued": queued]).write(to: disk.directory.appending(path: "downloads.json"))
+        let enumeration = DelayedDownloadEnumeration()
+        let manager = DownloadManager(directory: disk.directory, ownerKey: "A", ownerIsCurrent: permit,
+                                      configuration: .ephemeral, monitor: nil, taskEnumerator: enumeration.take)
+        let observer = account.observeSessionChanges { _ in
+            if !manager.hasActiveOwner { manager.suspendOwner() }
+        }
+        defer { account.removeSessionObserver(observer) }
+
+        // A background sync receives authoritative deletion; no view or owner switch runs.
+        #expect(await account.sessionRejected(.refused(code: "accountDeleted", message: "Deleted"), userId: "user-1"))
+        #expect(!manager.hasActiveOwner)
+        let persisted = try JSONDecoder().decode([String: DownloadRecord].self,
+            from: Data(contentsOf: disk.directory.appending(path: "downloads.json")))
+        #expect(persisted["active"]?.transferId == nil)
+        #expect(persisted["active"]?.state == .queued)
+        manager.setInForeground(false)
+        manager.setOrder(["queued", "active"])
+        manager.reconcile()
+        manager.request("new", url: URL(string: "https://example.invalid/new.mp3")!)
+        enumeration.answer([])
+        for _ in 0..<100 { await Task.yield() }
+        #expect(manager.records["active"]?.state == .queued)
+        #expect(manager.records["queued"]?.state == .queued)
+        #expect(manager.records["new"] == nil)
+        #expect(manager.taskIdentifier(for: "active") == nil)
+        #expect(manager.taskIdentifier(for: "queued") == nil)
+        #expect(account.pendingCleanup.first?.phase == .confirmed)
+    }
+
+    @Test func aRetiredSessionCannotMoveAudioEvenBeforeItsMainActorObserverRuns() async throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        let account = Account(config: LiveConfig(deploymentURL: URL(string: "http://127.0.0.1:3450")!),
+                              store: MemorySessionStore(), http: FakeAuthServer())
+        try await account.signInForTesting(email: nil)
+        let permit = account.sessionPermit(userId: "user-1")
+        try FileManager.default.createDirectory(at: disk.directory, withIntermediateDirectories: true)
+        var record = DownloadRecord(episodeId: "private", remoteURL: "https://example.invalid/private.mp3", state: .downloading,
+                                    taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        record.transferId = "old-transfer"
+        try JSONEncoder().encode(["private": record]).write(to: disk.directory.appending(path: "downloads.json"))
+        let delegate = SessionDelegate(directory: disk.directory, ownerKey: "A", ownerIsCurrent: permit)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let old = session.downloadTask(with: URL(string: record.remoteURL)!)
+        old.taskDescription = DownloadTaskIdentity(episodeId: "private", transferId: "old-transfer", ownerKey: "A").description
+        let temporary = disk.directory.appending(path: "temporary-audio")
+        try Data("private old bytes".utf8).write(to: temporary)
+        #expect(await account.sessionRejected(.refused(code: "accountDeleted", message: "Deleted"), userId: "user-1"))
+        delegate.urlSession(session, downloadTask: old, didFinishDownloadingTo: temporary)
+        #expect(FileManager.default.fileExists(atPath: temporary.path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: disk.directory.appending(path: "private-old-transfer.mp3").path(percentEncoded: false)))
+    }
+
+    @Test func aLateLoudnessMeasurementCannotModifyAnotherOwnerOrAReplacementFile() async throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        let a = disk.directory.appending(path: "a")
+        let b = disk.directory.appending(path: "b")
+        let record = DownloadRecord(episodeId: "same", remoteURL: "https://example.invalid/same.mp3", state: .done,
+                                    fileName: "original.mp3", taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        for directory in [a, b] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data("audio".utf8).write(to: directory.appending(path: "original.mp3"))
+            try JSONEncoder().encode(["same": record]).write(to: directory.appending(path: "downloads.json"))
+        }
+        let manager = DownloadManager(directory: a, ownerKey: "A", configuration: .ephemeral, monitor: nil,
+                                      taskEnumerator: { $0([]) })
+        let oldFile = try #require(manager.localFile(for: "same"))
+        await manager.switchOwner(to: b, ownerKey: "B")
+        manager.setLoudness(-99, for: "same", ownerKey: "A", fileURL: oldFile)
+        manager.setLoudness(-99, for: "same", ownerKey: "B", fileURL: oldFile)
+        #expect(manager.loudness(for: "same") == nil)
+        let currentFile = try #require(manager.localFile(for: "same"))
+        manager.setLoudness(-18, for: "same", ownerKey: "B", fileURL: currentFile)
+        #expect(manager.loudness(for: "same") == -18)
+        manager.remove("same")
+        try Data("replacement".utf8).write(to: b.appending(path: "replacement.mp3"))
+        var replacement = record
+        replacement.fileName = "replacement.mp3"
+        try JSONEncoder().encode(["same": replacement]).write(to: b.appending(path: "downloads.json"))
+        let relaunched = DownloadManager(directory: b, ownerKey: "B", configuration: .ephemeral, monitor: nil,
+                                         taskEnumerator: { $0([]) })
+        relaunched.setLoudness(-99, for: "same", ownerKey: "B", fileURL: currentFile)
+        #expect(relaunched.loudness(for: "same") == nil)
+    }
+
+    @Test func aSwitchingServiceHidesThePreviousOwnersMediaWhileSystemEnumerationWaits() async throws {
+        let root = tempDisk(); defer { root.erase() }
+        let a = root.directory.appending(path: "a")
+        let b = root.directory.appending(path: "b")
+        try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true)
+        try Data("A's audio".utf8).write(to: a.appending(path: "a.mp3"))
+        let record = DownloadRecord(episodeId: "a", remoteURL: "https://example.invalid/a.mp3", state: .done,
+                                    fileName: "a.mp3", taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        try JSONEncoder().encode(["a": record]).write(to: a.appending(path: "downloads.json"), options: .atomic)
+        let enumeration = DelayedDownloadEnumeration()
+        let manager = DownloadManager(directory: a, ownerKey: "A", configuration: .ephemeral, monitor: nil,
+                                      taskEnumerator: enumeration.take)
+        let changing = Task { await manager.switchOwner(to: b, ownerKey: "B") }
+        for _ in 0..<1000 where enumeration.count < 2 { await Task.yield() }
+        #expect(enumeration.count == 2)
+        #expect(manager.records.isEmpty)
+        #expect(manager.localFile(for: "a") == nil)
+        #expect(FileManager.default.fileExists(atPath: a.appending(path: "a.mp3").path(percentEncoded: false)))
+        enumeration.answer([])
+        await changing.value
+        #expect(manager.ownerKey == "B")
+        #expect(manager.records.isEmpty)
+    }
+}
+
+/// One that ended while the app was closed is still listed when it opens, and how it ended arrives just after.
+@Suite @MainActor struct DownloadsThatEndedWhileClosedTests {
+    @Test(arguments: [true, false]) func theyArentStartedOver(finished: Bool) async throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        let files = FileManager.default
+        try files.createDirectory(at: disk.directory, withIntermediateDirectories: true)
+        var record = DownloadRecord(episodeId: "ep", remoteURL: "https://example.invalid/ep.mp3", state: .downloading,
+                                    taskAllowsMobile: false, oneOffMobile: false, isAuto: true)
+        record.transferId = "transfer"
+        try JSONEncoder().encode(["ep": record]).write(to: disk.directory.appending(path: "downloads.json"))
+        let audio = disk.directory.appending(path: "ep-transfer.mp3")
+        try Data("audio".utf8).write(to: audio)
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: audio)
+        task.taskDescription = DownloadTaskIdentity(episodeId: "ep", transferId: "transfer", ownerKey: "A").description
+        task.resume()
+        for _ in 0..<400 where task.state != .completed { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(task.state == .completed)
+
+        let enumeration = DelayedDownloadEnumeration()
+        let manager = DownloadManager(directory: disk.directory, ownerKey: "A", configuration: .ephemeral, monitor: nil,
+                                      taskEnumerator: enumeration.take)
+        enumeration.answer([task])
+        for _ in 0..<1000 where manager.taskIdentifier(for: "ep") == nil { await Task.yield() }
+        if finished {
+            manager.handle(.finished("ep", taskId: task.taskIdentifier, fileName: audio.lastPathComponent, bytes: 5, transferId: "transfer", ownerKey: "A"))
+            #expect(manager.localFile(for: "ep") == audio)
+        } else {
+            // Swiped away in the app switcher, iOS stops it and hands over what it had.
+            manager.handle(.failed("ep", taskId: task.taskIdentifier, message: "Cancelled", resumeData: Data("so far".utf8), transferId: "transfer", ownerKey: "A"))
+            #expect(manager.records["ep"]?.state == .pausedForWifi)
+            #expect(files.contents(atPath: manager.resumeURL("ep").path(percentEncoded: false)) == Data("so far".utf8))
+        }
+        #expect(manager.records["ep"]?.transferId == "transfer")
+    }
+
+    private func waitFor(_ condition: () -> Bool) async {
+        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    /// Its finish handed over the way iOS does, after `meanwhile` has happened to the download.
+    private func finishes(on network: NetworkPath, meanwhile: @MainActor (DownloadManager) async -> Void) async throws -> (DownloadManager, kept: Bool) {
+        let disk = tempDisk()
+        let files = FileManager.default
+        try files.createDirectory(at: disk.directory, withIntermediateDirectories: true)
+        // Never answers (TEST-NET-1), so one that's started over is still going when the old one's file arrives.
+        let url = URL(string: "http://192.0.2.1/ep.mp3")!
+        var record = DownloadRecord(episodeId: "ep", remoteURL: url.absoluteString, state: .downloading,
+                                    taskAllowsMobile: true, oneOffMobile: false, isAuto: true)
+        record.transferId = "transfer"
+        try JSONEncoder().encode(["ep": record]).write(to: disk.directory.appending(path: "downloads.json"))
+
+        let session = URLSession(configuration: .ephemeral)
+        let task = session.downloadTask(with: url)
+        task.taskDescription = DownloadTaskIdentity(episodeId: "ep", transferId: "transfer", ownerKey: "A").description
+        task.cancel()
+        for _ in 0..<400 where task.state != .completed { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(task.state == .completed)
+
+        let enumeration = DelayedDownloadEnumeration()
+        let manager = DownloadManager(directory: disk.directory, ownerKey: "A", configuration: .ephemeral, monitor: ManualNetworkMonitor(network),
+                                      defaults: UserDefaults(suiteName: "poddle-ended-\(UUID().uuidString)")!, taskEnumerator: enumeration.take)
+        await waitFor { manager.network == network }
+        enumeration.answer([task])
+        await meanwhile(manager)
+
+        let events = AsyncStream.makeStream(of: SessionDelegate.Event.self)
+        let delegate = SessionDelegate(directory: disk.directory, ownerKey: "A")
+        delegate.send = { events.continuation.yield($0) }
+        let temporary = files.temporaryDirectory.appending(path: "poddle-ended-\(UUID().uuidString)")
+        try Data("audio".utf8).write(to: temporary)
+        delegate.urlSession(session, downloadTask: task, didFinishDownloadingTo: temporary)
+        events.continuation.finish()
+        for await event in events.stream { manager.handle(event) }
+        try? files.removeItem(at: temporary)
+        session.invalidateAndCancel()
+        let kept = files.fileExists(atPath: disk.directory.appending(path: "ep-transfer.mp3").path(percentEncoded: false))
+        return (manager, kept)
+    }
+
+    /// "Allow mobile for 1 hour" ran out while the app was closed. The rules are applied as it opens,
+    /// just before the finish arrives, and start the download over (on Wi-Fi) or pause it (on mobile).
+    @Test(arguments: [NetworkPath.wifi, .mobile]) func itsFileIsKeptEvenIfTheRulesStoppedItFirst(network: NetworkPath) async throws {
+        let (manager, kept) = try await finishes(on: network) { manager in
+            await waitFor { network == .wifi ? manager.records["ep"]?.transferId != "transfer" : manager.records["ep"]?.state == .pausedForWifi }
+            #expect(manager.records["ep"]?.state == (network == .wifi ? .downloading : .pausedForWifi))
+        }
+        defer { try? FileManager.default.removeItem(at: manager.directory) }
+        #expect(kept)
+        #expect(manager.localFile(for: "ep")?.lastPathComponent == "ep-transfer.mp3")
+        // Nothing left fetching it again, and the next launch still has it.
+        #expect(manager.taskIdentifier(for: "ep") == nil)
+        let relaunched = DownloadManager(directory: manager.directory, ownerKey: "A", configuration: .ephemeral, monitor: nil, taskEnumerator: { $0([]) })
+        #expect(relaunched.localFile(for: "ep") != nil)
+    }
+
+    @Test(arguments: [nil, "http://192.0.2.1/another.mp3"]) func itsFileIsntKeptOnceItsRemovedOrIsForAnotherAddress(replacement: String?) async throws {
+        let (manager, kept) = try await finishes(on: .wifi) { manager in
+            await waitFor { manager.records["ep"]?.transferId != "transfer" }
+            manager.remove("ep")
+            if let replacement { manager.request("ep", url: URL(string: replacement)!) }
+        }
+        defer { try? FileManager.default.removeItem(at: manager.directory) }
+        #expect(!kept)
+        #expect(manager.localFile(for: "ep") == nil)
+        #expect(manager.records["ep"]?.remoteURL == replacement)
+        manager.remove("ep")
+    }
+}
+
+/// A full disk, stood in for by a folder nothing can be written to.
+@Suite @MainActor struct FullDiskDownloadTests {
+    private let files = FileManager.default
+
+    private func setWritable(_ writable: Bool, _ directory: URL) throws {
+        for folder in [directory.appending(path: ".resume"), directory] {
+            try files.setAttributes([.posixPermissions: writable ? 0o700 : 0o500], ofItemAtPath: folder.path(percentEncoded: false))
+        }
+    }
+
+    /// A manager with one download on its way, whose disk then fills up.
+    private func downloading(in directory: URL, allowsMobile: Bool = false, monitor: ManualNetworkMonitor? = nil) throws -> DownloadManager {
+        try files.createDirectory(at: directory.appending(path: ".resume"), withIntermediateDirectories: true)
+        var record = DownloadRecord(episodeId: "ep", remoteURL: "https://example.invalid/ep.mp3", state: .downloading,
+                                    taskAllowsMobile: allowsMobile, oneOffMobile: false, isAuto: false)
+        record.transferId = "transfer"
+        try JSONEncoder().encode(["ep": record]).write(to: directory.appending(path: "downloads.json"))
+        try Data("audio".utf8).write(to: directory.appending(path: "ep-transfer.mp3"))
+        let manager = DownloadManager(directory: directory, ownerKey: "A", configuration: .ephemeral, monitor: monitor,
+                                      taskEnumerator: DelayedDownloadEnumeration().take)
+        try setWritable(false, directory)
+        return manager
+    }
+
+    @Test(arguments: [true, false]) func aDownloadThatStopsIsntStuckAsDownloading(canResume: Bool) throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        let manager = try downloading(in: disk.directory)
+        defer { try? setWritable(true, disk.directory) }
+        manager.handle(.failed("ep", taskId: 1, message: "Dropped", resumeData: canResume ? Data("so far".utf8) : nil,
+                               transferId: "transfer", ownerKey: "A"))
+        #expect(manager.records["ep"]?.state == (canResume ? .pausedForWifi : .failed))
+    }
+
+    @Test func aDownloadThatFinishesIsKept() throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        let manager = try downloading(in: disk.directory)
+        defer { try? setWritable(true, disk.directory) }
+        manager.handle(.finished("ep", taskId: 1, fileName: "ep-transfer.mp3", bytes: 5, transferId: "transfer", ownerKey: "A"))
+        let file = disk.directory.appending(path: "ep-transfer.mp3")
+        #expect(manager.localFile(for: "ep") == file)
+        // Once there's room, the next save has it.
+        try setWritable(true, disk.directory)
+        manager.setLoudness(-14, for: "ep")
+        let relaunched = DownloadManager(directory: disk.directory, ownerKey: "A", configuration: .ephemeral, monitor: nil, taskEnumerator: { $0([]) })
+        #expect(relaunched.localFile(for: "ep") == file)
+    }
+
+    /// Nor could it be saved that the rules on mobile data had just paused it.
+    @Test func soIsOneThatWasPausedAsItFinished() async throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        let manager = try downloading(in: disk.directory, allowsMobile: true, monitor: ManualNetworkMonitor(.mobile))
+        defer { try? setWritable(true, disk.directory) }
+        for _ in 0..<200 where manager.records["ep"]?.state != .pausedForWifi { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(manager.records["ep"]?.state == .pausedForWifi)
+        manager.handle(.finished("ep", taskId: 1, fileName: "ep-transfer.mp3", bytes: 5, transferId: "transfer", ownerKey: "A",
+                                 remoteURL: "https://example.invalid/ep.mp3"))
+        #expect(manager.localFile(for: "ep") == disk.directory.appending(path: "ep-transfer.mp3"))
+    }
+
+    /// The markers that refuse late writes need a little room themselves. Someone with nothing
+    /// downloaded still has their library's copy and artwork to give up.
+    @Test(arguments: ["Downloads/big.mp3", "cache.json"]) func deletingAnAccountMakesItsOwnRoom(inTheWay: String) throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        let account = disk.directory.appending(path: "A"), retirement = disk.directory.appending(path: ".retired/A")
+        let downloads = account.appending(path: "Downloads"), big = account.appending(path: inTheWay)
+        try files.createDirectory(at: big.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("big".utf8).write(to: big)
+        let path = big.path(percentEncoded: false)
+        let delegate = SessionDelegate(directory: downloads, ownerKey: "A", retirementURL: retirement, writeMarker: { url in
+            if FileManager.default.fileExists(atPath: path) { throw CocoaError(.fileWriteOutOfSpace) }
+            try Data().write(to: url)
+        })
+        try delegate.eraseStoredFiles(otherFiles: [account])
+        #expect(!files.fileExists(atPath: path))
+        #expect(files.fileExists(atPath: retirement.path(percentEncoded: false)))
+        #expect(!delegate.permitsFiles(in: downloads))
+    }
+}
+
+/// Records another build wrote are kept, but only ever for the account they belong to.
+@Suite @MainActor struct UnreadableDownloadOwnerTests {
+    let files = FileManager.default
+
+    /// An index with a download on its way and a record this build can't read.
+    private func seed(_ directory: URL, transferId: String) throws {
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        let kept = DownloadRecord(episodeId: "kept", remoteURL: "https://example.invalid/kept.mp3", transferId: transferId, state: .downloading,
+                                  taskAllowsMobile: false, oneOffMobile: false, isAuto: false)
+        let index: [String: JSONValue] = ["kept": try JSONValue.decode(JSONEncoder().encode(kept)),
+                                          "newer": ["episodeId": "newer", "source": ["kind": "cdn"]]]
+        try JSONEncoder().encode(index).write(to: directory.appending(path: "downloads.json"))
+    }
+    private func index(_ directory: URL) throws -> String { String(decoding: try Data(contentsOf: directory.appending(path: "downloads.json")), as: UTF8.self) }
+    private func names(_ directory: URL) throws -> Set<String> { Set(try files.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) }
+    private func exists(_ url: URL) -> Bool { files.fileExists(atPath: url.path(percentEncoded: false)) }
+
+    private func finish(_ task: URLSessionDownloadTask, through delegate: SessionDelegate, _ session: URLSession) throws -> URL {
+        let temporary = files.temporaryDirectory.appending(path: "poddle-finished-\(UUID().uuidString)")
+        try Data("audio".utf8).write(to: temporary)
+        delegate.urlSession(session, downloadTask: task, didFinishDownloadingTo: temporary)
+        return temporary
+    }
+
+    @Test func oneUnreadableRecordDoesntRefuseTheOtherDownloads() throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        try seed(disk.directory, transferId: "transfer")
+        let session = URLSession(configuration: .ephemeral); defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: URL(string: "https://example.invalid/kept.mp3")!)
+        task.taskDescription = DownloadTaskIdentity(episodeId: "kept", transferId: "transfer", ownerKey: "A").description
+        // Before any manager has loaded, as after a background launch.
+        let temporary = try finish(task, through: SessionDelegate(directory: disk.directory, ownerKey: "A"), session)
+        defer { try? files.removeItem(at: temporary) }
+        let file = disk.directory.appending(path: "kept-transfer.mp3")
+        #expect(exists(file))
+        let manager = DownloadManager(directory: disk.directory, ownerKey: "A", configuration: .ephemeral, monitor: nil,
+                                      taskEnumerator: DelayedDownloadEnumeration().take)
+        manager.handle(.finished("kept", taskId: task.taskIdentifier, fileName: file.lastPathComponent, bytes: 5, transferId: "transfer", ownerKey: "A"))
+        #expect(manager.localFile(for: "kept") == file)
+        #expect(try index(disk.directory).contains("cdn"))
+    }
+
+    @Test func aTaskForAnUnreadableRecordIsTakenOnOnlyForItsOwner() async throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        try seed(disk.directory, transferId: "transfer")
+        let session = URLSession(configuration: .ephemeral); defer { session.invalidateAndCancel() }
+        func task(_ owner: String) -> URLSessionDownloadTask {
+            var request = URLRequest(url: URL(string: "https://example.invalid/newer.mp3")!)
+            // As the app makes them: one that could use mobile data would be restarted.
+            request.allowsExpensiveNetworkAccess = false
+            let task = session.downloadTask(with: request)
+            task.taskDescription = DownloadTaskIdentity(episodeId: "newer", transferId: "transfer-\(owner)", ownerKey: owner).description
+            return task
+        }
+        let theirs = task("B"), ours = task("A")
+        let enumeration = DelayedDownloadEnumeration()
+        let manager = DownloadManager(directory: disk.directory, ownerKey: "A", configuration: .ephemeral, monitor: nil,
+                                      taskEnumerator: enumeration.take)
+        enumeration.answer([theirs, ours])
+        for _ in 0..<1000 where manager.taskIdentifier(for: "newer") == nil { await Task.yield() }
+        #expect(manager.taskIdentifier(for: "newer") == ours.taskIdentifier)
+        #expect(ours.state == .suspended)
+        #expect(theirs.state == .canceling || theirs.state == .completed)
+        let file = disk.directory.appending(path: "newer-transfer-A.mp3")
+        try Data("audio".utf8).write(to: file)
+        manager.handle(.finished("newer", taskId: ours.taskIdentifier, fileName: file.lastPathComponent, bytes: 5, transferId: "transfer-A", ownerKey: "A"))
+        #expect(manager.localFile(for: "newer") == file)
+    }
+
+    @Test func aFileThatFinishedForAnUnreadableRecordIsKeptUntilItsAccountIsDeleted() async throws {
+        let disk = tempDisk(); defer { disk.erase() }
+        try seed(disk.directory, transferId: "transfer")
+        let manager = DownloadManager(directory: disk.directory, ownerKey: "A", configuration: .ephemeral, monitor: nil, taskEnumerator: { $0([]) })
+        func finished(_ episode: String, owner: String) throws -> URL {
+            let file = disk.directory.appending(path: "\(episode)-\(owner).mp3")
+            try Data("audio".utf8).write(to: file)
+            manager.handle(.finished(episode, taskId: 7, fileName: file.lastPathComponent, bytes: 5, transferId: "transfer-\(owner)", ownerKey: owner))
+            return file
+        }
+        let file = try finished("newer", owner: "A")
+        #expect(manager.localFile(for: "newer") == file)
+        // The same episode for someone else is never taken on.
+        _ = try finished("other", owner: "B")
+        #expect(manager.records["other"] == nil)
+        try await manager.cancelAllForAccountDeletion()
+        #expect(try names(disk.directory) == [".account-deleted", ".resume"])
+        let late = try finished("newer", owner: "A")
+        #expect(manager.records.isEmpty)
+        #expect(!exists(late))
+    }
+
+    @Test func unreadableRecordsNeverReachTheNextAccount() async throws {
+        let root = tempDisk(); defer { root.erase() }
+        let a = root.directory.appending(path: "A/Downloads"), b = root.directory.appending(path: "B/Downloads")
+        try seed(a, transferId: "transfer")
+        let manager = DownloadManager(directory: a, ownerKey: "A", configuration: .ephemeral, monitor: nil, taskEnumerator: { $0([]) })
+        await manager.switchOwner(to: b, ownerKey: "B")
+        manager.request("theirs", url: URL(string: "http://192.0.2.1/theirs.mp3")!)
+        #expect(try index(b).contains("theirs"))
+        #expect(try !index(b).contains("newer"))
+        #expect(try index(a).contains("cdn"))
+        // B's index is whole, so an unknown transfer isn't taken on because A's wasn't.
+        manager.handle(.finished("stray", taskId: 9, fileName: "stray.mp3", bytes: 5, transferId: "unknown", ownerKey: "B"))
+        #expect(manager.records["stray"] == nil)
+        manager.remove("theirs")
+    }
+
+    @Test func deletionErasesAMovedAsideIndexAndTheFilesOnlyItKnewAbout() async throws {
+        let root = tempDisk(); defer { root.erase() }
+        let a = root.directory.appending(path: "A/Downloads"), b = root.directory.appending(path: "B/Downloads")
+        try files.createDirectory(at: a, withIntermediateDirectories: true)
+        try Data(#"{"version":2,"records":{"private":{"episodeId":"private"}}}"#.utf8).write(to: a.appending(path: "downloads.json"))
+        try Data("audio".utf8).write(to: a.appending(path: "private.mp3"))
+        let manager = DownloadManager(directory: a, ownerKey: "A", configuration: .ephemeral, monitor: nil, taskEnumerator: { $0([]) })
+        #expect(try names(a).contains { $0.hasPrefix("downloads-unreadable-") })
+        await manager.switchOwner(to: b, ownerKey: "B")
+        try await manager.eraseOwner(directory: a, ownerKey: "A")
+        #expect(try names(a) == [".account-deleted"])
+    }
+}

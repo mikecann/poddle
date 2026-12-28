@@ -13,6 +13,7 @@ final class FakeAuthServer: ConvexHTTPCalling, @unchecked Sendable {
     var revoked = false
     var offline = false
     var refuseDelete = false
+    var accountDeleted = false
     /// Which tokens the next sign-in hands out, so a second person's session differs from the first's.
     var signInTokens = 0
     private var _holdNext = false
@@ -40,6 +41,7 @@ final class FakeAuthServer: ConvexHTTPCalling, @unchecked Sendable {
             return ["status": "complete", "tokens": tokens(signInTokens)]
         case "users:me":
             return ["userId": "user-1", "name": "Mike", "email": "mike.cann@gmail.com", "picture": nil]
+        case "users:isDeleted": return .bool(accountDeleted)
         case "auth:refreshSession":
             if lock.withLock({ () -> Bool in defer { _holdNext = false }; return _holdNext }) {
                 await withCheckedContinuation { c in lock.withLock { _held = c } }
