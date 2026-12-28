@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { internalQuery } from "./_generated/server";
 
-// Whole-app numbers for Mike's Threadbear panel (.threadbear/patches/poddle.ts), through
+// Whole-app numbers, for Mike or his agents to ask for with
 // `npx convex run --prod adminStats:overview`. Internal, so nothing outside the deployment's admins
 // can call it, and it only returns counts: no names, emails or what any one person listens to.
 //
