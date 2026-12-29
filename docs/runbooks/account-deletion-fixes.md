@@ -2,6 +2,8 @@
 
 Deleting an account now retires it for good, checks that nothing is left, and clears the phone even if the reply is lost. The backend part changes how deletion records are stored, so it goes live in two deploys. The website, the app and ChefKit follow, each on its own.
 
+**Where it's up to:** steps 1 to 3 went live on 29 December 2026 and every check below passed. Steps 4 and 5 are still on the branch: 4 is being tried on a real phone first, and 5 waits for the OK it needs.
+
 The work is one branch, `fix/account-deletion-20261228`, with a commit per step:
 
 | Step | Commit subject | Goes live with |
@@ -12,7 +14,7 @@ The work is one branch, `fix/account-deletion-20261228`, with a commit per step:
 | 4 | Clear the phone when an account is deleted, even if the reply is lost | the next App Store build |
 | 5 | Keep Chef's queued feedback with the account that wrote it | the next App Store build, once ChefKit's source may be public |
 
-Merge a step only when the one before it is live: `git merge --ff-only <commit>` on `main`, then push. If `main` has moved, rebase the rest of the branch onto it first and run `npm run check` again. Do steps 1 to 3 in one sitting, about half an hour.
+Merge a step only when the one before it is live: `git merge --ff-only <commit>` on `main`, then push. If `main` has moved, rebase the rest of the branch onto it first and run `npm run check` again. Do steps 1 to 3 in one sitting.
 
 **Don't merge step 2 before step 1's backfill has run on prod.** Nothing would break, but Convex would refuse every deploy from `main` until it had.
 
@@ -64,7 +66,7 @@ All three are safe to run again.
 - `npx convex data accountDeletions --prod --limit 1000`: every deleted account's newest row has `state: { kind: "done", verifiedAt: … }`.
 - `npx convex run --prod accountDeletion:remaining '{"userId":"<a deleted user's id>"}'` is all zeros.
 - With a spare account signed in on two browsers, delete it in one. The other signs out within about a minute, and signing up again starts empty.
-- A 16 MB upload gets through. So far that's only been tried on a local backend. Expect a `storageId` and `200` after a few seconds. Nothing uses the file, and the hourly clean-up deletes it.
+- A 16 MB upload gets through. It took 8 seconds when this went live. Expect a `storageId` and `200` after a few seconds. Nothing uses the file, and the hourly clean-up deletes it.
 
   ```sh
   ID='{"subject":"<spare user id>"}'

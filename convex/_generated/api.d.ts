@@ -15,6 +15,7 @@ import type * as appleRevoke from "../appleRevoke.js";
 import type * as auth from "../auth.js";
 import type * as chef from "../chef.js";
 import type * as crons from "../crons.js";
+import type * as deletionBackfill from "../deletionBackfill.js";
 import type * as devices from "../devices.js";
 import type * as directory from "../directory.js";
 import type * as directoryCache from "../directoryCache.js";
@@ -48,6 +49,7 @@ import type * as lib_statsMath from "../lib/statsMath.js";
 import type * as lib_suggestions from "../lib/suggestions.js";
 import type * as lib_testSignIn from "../lib/testSignIn.js";
 import type * as lib_validators from "../lib/validators.js";
+import type * as lifecycles_accountDeletion from "../lifecycles/accountDeletion.js";
 import type * as lifecycles_feedFetch from "../lifecycles/feedFetch.js";
 import type * as lifecycles_importBatch from "../lifecycles/importBatch.js";
 import type * as lifecycles_importShow from "../lifecycles/importShow.js";
@@ -67,8 +69,6 @@ import type * as suggestionsActions from "../suggestionsActions.js";
 import type * as sync from "../sync.js";
 import type * as testing from "../testing.js";
 import type * as uploads from "../uploads.js";
-import type * as deletionBackfill from "../deletionBackfill.js";
-import type * as lifecycles_accountDeletion from "../lifecycles/accountDeletion.js";
 import type * as users from "../users.js";
 
 import type {
@@ -85,6 +85,7 @@ declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   chef: typeof chef;
   crons: typeof crons;
+  deletionBackfill: typeof deletionBackfill;
   devices: typeof devices;
   directory: typeof directory;
   directoryCache: typeof directoryCache;
@@ -118,6 +119,7 @@ declare const fullApi: ApiFromModules<{
   "lib/suggestions": typeof lib_suggestions;
   "lib/testSignIn": typeof lib_testSignIn;
   "lib/validators": typeof lib_validators;
+  "lifecycles/accountDeletion": typeof lifecycles_accountDeletion;
   "lifecycles/feedFetch": typeof lifecycles_feedFetch;
   "lifecycles/importBatch": typeof lifecycles_importBatch;
   "lifecycles/importShow": typeof lifecycles_importShow;
@@ -136,10 +138,8 @@ declare const fullApi: ApiFromModules<{
   suggestionsActions: typeof suggestionsActions;
   sync: typeof sync;
   testing: typeof testing;
-  users: typeof users;
   uploads: typeof uploads;
-  deletionBackfill: typeof deletionBackfill;
-  "lifecycles/accountDeletion": typeof lifecycles_accountDeletion;
+  users: typeof users;
 }>;
 
 /**
