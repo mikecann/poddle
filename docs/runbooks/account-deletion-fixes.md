@@ -2,7 +2,7 @@
 
 Deleting an account now retires it for good, checks that nothing is left, and clears the phone even if the reply is lost. The backend part changes how deletion records are stored, so it goes live in two deploys. The website, the app and ChefKit follow, each on its own.
 
-**Where it's up to:** steps 1 to 3 went live on 29 December 2026 and every check below passed. Steps 4 and 5 are still on the branch: 4 is being tried on a real phone first, and 5 waits for the OK it needs.
+**Where it's up to:** steps 1 to 3 went live on 29 December 2026 and every check below passed. Step 4 goes to the App Store in 1.0.15, after a try on a real phone. Step 5 is still on the branch, waiting for the OK it needs.
 
 The work is one branch, `fix/account-deletion-20261228`, with a commit per step:
 
